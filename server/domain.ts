@@ -354,7 +354,7 @@ export class Domain {
     });
   }
 
-  async stats(userId: string, year: number, month?: number) {
+  async stats(userId: string, year: number, month?: number, day?: number) {
     return this.locked(userId, async (tx, now, user) => {
       await this.ensureDay(tx, user, now);
       // Calculate from records rather than mutable cached totals, so retries never inflate statistics.
@@ -381,13 +381,17 @@ export class Domain {
           achieved,
         };
       });
-      const prefix = month ? `${year}-${String(month).padStart(2, '0')}` : String(year);
+      const prefix =
+        `${year}${month ? `-${String(month).padStart(2, '0')}` : ''}` +
+        (day ? `-${String(day).padStart(2, '0')}` : '');
       const filtered = rows.filter((r) => r.date.startsWith(prefix));
       const map = new Map(rows.map((r) => [r.date, r]));
       const streak = (field: 'completed' | 'achieved') => {
-        let date = dayKey(now),
+        if (day && prefix > dayKey(now)) return 0;
+        let date = day ? prefix : dayKey(now),
           count = 0;
-        if (!map.get(date)?.[field]) date = previousDay(date);
+        // Today is still in progress; completed historical days have no such grace period.
+        if (!map.get(date)?.[field] && date === dayKey(now)) date = previousDay(date);
         while (map.get(date)?.[field]) {
           count++;
           date = previousDay(date);
@@ -414,7 +418,8 @@ export class Domain {
             aggregate.completed += Number(item.status === 'COMPLETED');
             distribution.set(item.taskId, aggregate);
           }
-          if (item.selected)
+          // A timing segment proves the task was started, even if it lasted less than a second.
+          if (item.segments.length)
             history.push({
               id: item.id,
               date: day.date,
@@ -430,6 +435,7 @@ export class Domain {
       return {
         year,
         month: month ?? null,
+        day: day ?? null,
         serverTime: now.toISOString(),
         days: filtered,
         totals: {

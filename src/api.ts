@@ -38,6 +38,7 @@ export interface Today {
 export interface Stats {
   year: number;
   month: number | null;
+  day: number | null;
   serverTime: string;
   totals: {
     completed: number;

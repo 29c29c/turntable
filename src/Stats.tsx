@@ -6,16 +6,23 @@ const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Shangh
 export default function Stats() {
   const [period, setPeriod] = useState<'month' | 'year'>('month'),
     [year, setYear] = useState(now.getFullYear()),
-    [month, setMonth] = useState(now.getMonth() + 1);
-  const [stats, setStats] = useState<StatsData | null>(null),
-    [error, setError] = useState('');
+    [month, setMonth] = useState(now.getMonth() + 1),
+    [selectedDay, setSelectedDay] = useState<number | null>(null);
+  const [data, setStats] = useState<StatsData | null>(null),
+    [error, setError] = useState(''),
+    [chartStats, setChartStats] = useState<StatsData | null>(null);
   useEffect(() => {
     let alive = true;
     setError('');
     setStats(null);
-    api<StatsData>(`/stats?year=${year}${period === 'month' ? `&month=${month}` : ''}`)
+    api<StatsData>(
+      `/stats?year=${year}${period === 'month' ? `&month=${month}` : ''}${selectedDay !== null ? `&day=${selectedDay}` : ''}`,
+    )
       .then((result) => {
-        if (alive) setStats(result);
+        if (alive) {
+          setStats(result);
+          if (selectedDay === null) setChartStats(result);
+        }
       })
       .catch((e) => {
         if (alive) setError(e.message);
@@ -23,16 +30,38 @@ export default function Stats() {
     return () => {
       alive = false;
     };
-  }, [year, month, period]);
+  }, [year, month, period, selectedDay]);
+  const stats =
+    data?.year === year &&
+    data.month === (period === 'month' ? month : null) &&
+    data.day === selectedDay
+      ? data
+      : null;
+  const chartData =
+    chartStats?.year === year && chartStats.month === (period === 'month' ? month : null)
+      ? chartStats
+      : null;
+  const periodLabel = `${year} 年${period === 'month' ? ` ${month} 月` : ''}`;
+  const scopeLabel = `${periodLabel}${selectedDay !== null ? ` ${selectedDay} 日` : ''}`;
+  function selectBucket(index: number) {
+    if (period === 'year') {
+      setPeriod('month');
+      setMonth(index + 1);
+      setSelectedDay(null);
+    } else {
+      setSelectedDay((current) => (current === index + 1 ? null : index + 1));
+    }
+  }
   const count = period === 'month' ? new Date(year, month, 0).getDate() : 12;
   const buckets = Array.from({ length: count }, (_, i) => {
     const prefix =
       period === 'month'
         ? `${year}-${String(month).padStart(2, '0')}-${String(i + 1).padStart(2, '0')}`
         : `${year}-${String(i + 1).padStart(2, '0')}`;
-    const days = stats?.days.filter((d) => d.date.startsWith(prefix)) ?? [];
+    const days = chartData?.days.filter((d) => d.date.startsWith(prefix)) ?? [];
     return {
       label: String(i + 1),
+      dateLabel: `${year}年${period === 'month' ? `${month}月${i + 1}日` : `${i + 1}月`}`,
       completed: days.reduce((s, d) => s + d.completed, 0),
       seconds: days.reduce((s, d) => s + d.seconds, 0),
     };
@@ -52,18 +81,31 @@ export default function Stats() {
           <div className="tabs compact">
             <button
               className={period === 'month' ? 'selected' : ''}
-              onClick={() => setPeriod('month')}
+              onClick={() => {
+                setPeriod('month');
+                setSelectedDay(null);
+              }}
             >
               月度
             </button>
             <button
               className={period === 'year' ? 'selected' : ''}
-              onClick={() => setPeriod('year')}
+              onClick={() => {
+                setPeriod('year');
+                setSelectedDay(null);
+              }}
             >
               年度
             </button>
           </div>
-          <select aria-label="统计年份" value={year} onChange={(e) => setYear(+e.target.value)}>
+          <select
+            aria-label="统计年份"
+            value={year}
+            onChange={(e) => {
+              setYear(+e.target.value);
+              setSelectedDay(null);
+            }}
+          >
             {Array.from(
               { length: Math.max(5, now.getFullYear() - 2020 + 1) },
               (_, i) => now.getFullYear() - i,
@@ -72,7 +114,14 @@ export default function Stats() {
             ))}
           </select>
           {period === 'month' && (
-            <select aria-label="统计月份" value={month} onChange={(e) => setMonth(+e.target.value)}>
+            <select
+              aria-label="统计月份"
+              value={month}
+              onChange={(e) => {
+                setMonth(+e.target.value);
+                setSelectedDay(null);
+              }}
+            >
               {Array.from({ length: 12 }, (_, i) => (
                 <option key={i} value={i + 1}>
                   {i + 1} 月
@@ -81,6 +130,120 @@ export default function Stats() {
             </select>
           )}
         </div>
+      </div>
+      {chartData && (
+        <section className="trend-section">
+          <div className="section-heading">
+            <div>
+              <h2>行动留下的痕迹</h2>
+              <p className="muted">
+                {periodLabel} · 每{period === 'month' ? '天' : '月'}完成任务数
+              </p>
+            </div>
+            <span className="chart-legend">
+              <i />
+              完成任务
+            </span>
+          </div>
+          <p className="chart-hint muted">
+            {period === 'month'
+              ? '点击日期柱，查看当天的全部数据；再次点击可取消筛选。'
+              : '点击月份柱，进入该月，再按日期查看每天的数据。'}
+          </p>
+          <div className="chart-scroll">
+            <svg
+              viewBox="0 0 900 235"
+              className="trend-chart"
+              role="group"
+              aria-label={`${period === 'month' ? '每日' : '每月'}完成任务趋势`}
+            >
+              {[0, 1, 2, 3].map((i) => (
+                <g key={i}>
+                  <line
+                    x1="30"
+                    x2="880"
+                    y1={190 - i * 55}
+                    y2={190 - i * 55}
+                    stroke="#e8ece7"
+                    strokeDasharray={i ? '4 5' : undefined}
+                  />
+                  <text x="18" y={194 - i * 55} textAnchor="end">
+                    {Math.round((max * i) / 3)}
+                  </text>
+                </g>
+              ))}
+              {buckets.map((b, i) => {
+                const width = 830 / count,
+                  h = (b.completed / max) * 165;
+                return (
+                  <g
+                    key={i}
+                    className="chart-bucket"
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`${b.dateLabel}，完成 ${b.completed} 件，${minutes(b.seconds)}`}
+                    aria-pressed={period === 'month' ? selectedDay === i + 1 : undefined}
+                    onClick={() => selectBucket(i)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        selectBucket(i);
+                      }
+                    }}
+                  >
+                    <rect
+                      className="chart-hit-area"
+                      x={35 + i * width}
+                      y="20"
+                      width={width}
+                      height="210"
+                      rx="5"
+                      fill={selectedDay === i + 1 ? '#edf3e8' : 'transparent'}
+                    />
+                    <rect
+                      aria-hidden="true"
+                      x={40 + i * width}
+                      y={190 - Math.max(h, 3)}
+                      width={width * 0.56}
+                      height={Math.max(h, 3)}
+                      rx="4"
+                      fill={selectedDay === i + 1 ? '#5d7650' : b.completed ? '#8daa85' : '#e9ede6'}
+                    >
+                      <title>
+                        {b.dateLabel}：{b.completed}件，
+                        {minutes(b.seconds)}
+                      </title>
+                    </rect>
+                    {(count <= 12 || i % 3 === 0 || i === count - 1 || selectedDay === i + 1) && (
+                      <text
+                        aria-hidden="true"
+                        x={40 + i * width + width * 0.28}
+                        y="218"
+                        textAnchor="middle"
+                      >
+                        {b.label}
+                        {period === 'year' ? '月' : ''}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+            </svg>
+          </div>
+        </section>
+      )}
+      <div className="stats-scope" aria-live="polite">
+        <div>
+          <h2>{scopeLabel}</h2>
+          <p className="muted">
+            {selectedDay !== null ? '当天数据' : '本期汇总'} · 仅记录真正开始过的事
+          </p>
+        </div>
+        {selectedDay !== null && (
+          <button className="button secondary small" onClick={() => setSelectedDay(null)}>
+            查看整月
+          </button>
+        )}
       </div>
       {error && (
         <p className="form-error" role="alert">
@@ -119,80 +282,13 @@ export default function Stats() {
               </div>
               <div>
                 <Flame size={20} />
-                <span>当前连续活跃</span>
+                <span>{selectedDay !== null ? '截至当天连续活跃' : '当前连续活跃'}</span>
                 <strong>
                   {stats.totals.activeStreak}
                   <small> 天</small>
                 </strong>
               </div>
             </div>
-            <section className="trend-section">
-              <div className="section-heading">
-                <div>
-                  <h2>行动留下的痕迹</h2>
-                  <p className="muted">
-                    {year} 年{period === 'month' ? ` ${month} 月` : ''} · 每
-                    {period === 'month' ? '天' : '月'}完成任务数
-                  </p>
-                </div>
-                <span className="chart-legend">
-                  <i />
-                  完成任务
-                </span>
-              </div>
-              <div className="chart-scroll">
-                <svg
-                  viewBox="0 0 900 235"
-                  className="trend-chart"
-                  role="img"
-                  aria-label={`${period === 'month' ? '每日' : '每月'}完成任务趋势`}
-                >
-                  {[0, 1, 2, 3].map((i) => (
-                    <g key={i}>
-                      <line
-                        x1="30"
-                        x2="880"
-                        y1={190 - i * 55}
-                        y2={190 - i * 55}
-                        stroke="#e8ece7"
-                        strokeDasharray={i ? '4 5' : undefined}
-                      />
-                      <text x="18" y={194 - i * 55} textAnchor="end">
-                        {Math.round((max * i) / 3)}
-                      </text>
-                    </g>
-                  ))}
-                  {buckets.map((b, i) => {
-                    const width = 830 / count,
-                      h = (b.completed / max) * 165;
-                    return (
-                      <g key={i}>
-                        <rect
-                          x={40 + i * width}
-                          y={190 - Math.max(h, 3)}
-                          width={width * 0.56}
-                          height={Math.max(h, 3)}
-                          rx="4"
-                          fill={b.completed ? '#8daa85' : '#e9ede6'}
-                        >
-                          <title>
-                            {b.label}
-                            {period === 'month' ? '日' : '月'}：{b.completed}件，
-                            {minutes(b.seconds)}
-                          </title>
-                        </rect>
-                        {(count <= 12 || i % 3 === 0 || i === count - 1) && (
-                          <text x={40 + i * width + width * 0.28} y="218" textAnchor="middle">
-                            {b.label}
-                            {period === 'year' ? '月' : ''}
-                          </text>
-                        )}
-                      </g>
-                    );
-                  })}
-                </svg>
-              </div>
-            </section>
             <div className="stats-bottom">
               <section>
                 <div className="section-heading">
@@ -224,10 +320,12 @@ export default function Stats() {
               <section className="goal-summary">
                 <h2>按自己的节奏</h2>
                 <p>
-                  连续达标 <strong>{stats.totals.goalStreak}</strong> 天
+                  {selectedDay !== null ? '截至当天连续达标' : '连续达标'}{' '}
+                  <strong>{stats.totals.goalStreak}</strong> 天
                 </p>
                 <p>
-                  本期达标 <strong>{stats.totals.achievedDays}</strong> / {stats.totals.goalDays} 天
+                  {selectedDay !== null ? '当天达标' : '本期达标'}{' '}
+                  <strong>{stats.totals.achievedDays}</strong> / {stats.totals.goalDays} 天
                 </p>
                 <div className="goal-track">
                   <i
@@ -239,7 +337,9 @@ export default function Stats() {
                 <small>
                   {stats.totals.goalDays
                     ? `达标率 ${Math.round((stats.totals.achievedDays / stats.totals.goalDays) * 100)}%`
-                    : '设置一个温和的目标，明天开始记录。'}
+                    : selectedDay !== null
+                      ? '当天没有设置目标。'
+                      : '设置一个温和的目标，明天开始记录。'}
                   <br />
                   至少完成一件，就是活跃的一天。
                 </small>
@@ -248,7 +348,9 @@ export default function Stats() {
             <section className="history-section">
               <div className="section-heading">
                 <h2>那些开始过的事</h2>
-                <span className="muted">本期历史 · {stats.history.length} 条</span>
+                <span className="muted">
+                  {selectedDay !== null ? '当天历史' : '本期历史'} · {stats.history.length} 条
+                </span>
               </div>
               <div className="table-scroll">
                 <table>
@@ -278,7 +380,6 @@ export default function Stats() {
                                   RUNNING: '进行中',
                                   PAUSED: '已暂停',
                                   EXPIRED: '未完成',
-                                  PENDING: '未开始',
                                 } as Record<string, string>
                               )[h.status]
                             }
@@ -289,7 +390,11 @@ export default function Stats() {
                   </tbody>
                 </table>
                 {!stats.history.length && (
-                  <p className="empty-copy">还没有记录。今天，先开始一件吧。</p>
+                  <p className="empty-copy">
+                    {selectedDay !== null
+                      ? '这一天还没有开始过的事。'
+                      : '还没有记录。今天，先开始一件吧。'}
+                  </p>
                 )}
               </div>
             </section>

@@ -145,9 +145,9 @@ test('invite registration → tasks → equal random draw → pause/resume → c
   await expect(otherPage.locator('.today-row')).toHaveCount(3);
   await client.getByRole('button', { name: '小小进步', exact: true }).click();
   await expect(client.getByRole('heading', { name: '小小进步，也算数.' })).toBeVisible();
-  await expect(client.locator('.history-section tbody tr')).toHaveCount(4);
+  await expect(client.locator('.history-section tbody tr')).toHaveCount(1);
   await client.getByRole('button', { name: '年度', exact: true }).click();
-  await expect(client.getByRole('img', { name: '每月完成任务趋势' })).toBeVisible();
+  await expect(client.getByRole('group', { name: '每月完成任务趋势' })).toBeVisible();
   await client.getByRole('button', { name: '个人设置', exact: true }).click();
   await client.getByLabel('每段连续计时上限').fill('30');
   await client.getByLabel('希望完成多少件事').fill('2');

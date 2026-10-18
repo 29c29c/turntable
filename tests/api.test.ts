@@ -386,6 +386,115 @@ test('template edits and archives preserve historical names and durations', asyn
   assert.equal(stats.history[0].title, '原始名称');
   assert.equal(stats.totals.seconds, 120);
 });
+test('history requires a timing segment, including zero-second starts and expired tasks', async () => {
+  const started = await task('真正开始过');
+  await select(started.id);
+  const result = await draw();
+  const id = result.json().item.id;
+  const pending = await task('只加入了转盘');
+  await select(pending.id);
+  const removed = await task('加入后又移出');
+  await select(removed.id);
+  await call(user, 'PUT', '/today/selection', { taskId: removed.id, selected: false });
+  const getStats = async () => (await call(user, 'GET', '/stats?year=2026&month=10')).json();
+  let stats = await getStats();
+  assert.equal(stats.history.length, 1);
+  assert.equal(stats.history[0].id, id);
+  assert.equal(stats.history[0].status, 'RUNNING');
+  assert.equal(stats.history[0].seconds, 0);
+  await call(user, 'POST', `/today/${id}/pause`);
+  assert.equal((await getStats()).history[0].status, 'PAUSED');
+  now = new Date('2026-10-14T09:00:00+08:00');
+  stats = await getStats();
+  assert.equal(stats.history.length, 1);
+  assert.equal(stats.history[0].status, 'EXPIRED');
+  assert.equal(stats.history[0].date, '2026-10-13');
+  assert.equal(stats.history[0].seconds, 0);
+  // Starting the same template on a new day creates a separate history entry.
+  await select(started.id);
+  const next = await draw();
+  await call(user, 'POST', `/today/${next.json().item.id}/complete`);
+  stats = await getStats();
+  assert.deepEqual(
+    stats.history.map((h: { status: string }) => h.status),
+    ['COMPLETED', 'EXPIRED'],
+  );
+});
+test('day filters apply to all statistics, preserve goals and use streaks as of the selected day', async () => {
+  now = new Date('2026-09-30T23:50:00+08:00');
+  const t = await task('跨月的同一件事');
+  await call(user, 'PUT', '/settings', { timerCapMinutes: 120, goalTasks: 1, goalMinutes: 2 });
+  await select(t.id);
+  let result = await draw();
+  now = new Date(now.getTime() + 120000);
+  await call(user, 'POST', `/today/${result.json().item.id}/complete`);
+  now = new Date('2026-10-01T00:01:00+08:00');
+  await select(t.id);
+  result = await draw();
+  now = new Date(now.getTime() + 180000);
+  await call(user, 'POST', `/today/${result.json().item.id}/complete`);
+  await select((await task('从未开始')).id);
+  now = new Date('2026-10-03T09:00:00+08:00');
+  const annual = (await call(user, 'GET', '/stats?year=2026')).json();
+  assert.equal(annual.totals.completed, 2);
+  assert.equal(annual.totals.seconds, 300);
+  assert.equal(annual.totals.activeStreak, 0);
+  assert.equal(annual.history.length, 2);
+  const monthly = (await call(user, 'GET', '/stats?year=2026&month=10')).json();
+  assert.equal(monthly.totals.seconds, 180);
+  assert.equal(monthly.history.length, 1);
+  const daily = (await call(user, 'GET', '/stats?year=2026&month=10&day=1')).json();
+  assert.equal(daily.day, 1);
+  assert.equal(daily.days.length, 1);
+  assert.equal(daily.days[0].date, '2026-10-01');
+  assert.equal(daily.days[0].goalTasks, 1);
+  assert.equal(daily.days[0].goalMinutes, 2);
+  assert.deepEqual(daily.totals, {
+    completed: 1,
+    seconds: 180,
+    activeDays: 1,
+    goalDays: 1,
+    achievedDays: 1,
+    activeStreak: 2,
+    goalStreak: 1,
+  });
+  assert.equal(daily.distribution.length, 1);
+  assert.equal(daily.distribution[0].seconds, 180);
+  assert.equal(daily.history.length, 1);
+  assert.equal(daily.history[0].date, '2026-10-01');
+  const empty = (await call(user, 'GET', '/stats?year=2026&month=10&day=2')).json();
+  assert.equal(empty.totals.seconds, 0);
+  assert.equal(empty.totals.completed, 0);
+  assert.equal(empty.totals.activeDays, 0);
+  assert.equal(empty.totals.goalDays, 1);
+  assert.equal(empty.totals.achievedDays, 0);
+  assert.equal(empty.totals.activeStreak, 0);
+  assert.equal(empty.totals.goalStreak, 0);
+  assert.deepEqual(empty.history, []);
+  assert.deepEqual(empty.distribution, []);
+  const future = (await call(user, 'GET', '/stats?year=2026&month=10&day=4')).json();
+  assert.equal(future.totals.activeStreak, 0);
+  assert.equal(future.totals.goalStreak, 0);
+  assert.equal(future.totals.goalDays, 0);
+  assert.deepEqual(future.history, []);
+  assert.deepEqual(
+    (await call(admin, 'GET', '/stats?year=2026&month=10&day=1')).json().history,
+    [],
+  );
+});
+test('day filters validate month lengths, leap years and the required month', async () => {
+  for (const query of [
+    'year=2026&day=1',
+    'year=2026&month=2&day=29',
+    'year=2024&month=2&day=30',
+    'year=2026&month=4&day=31',
+    'year=2026&month=10&day=0',
+    'year=2026&month=10&day=32',
+  ])
+    assert.equal((await call(user, 'GET', `/stats?${query}`)).statusCode, 400, query);
+  for (const query of ['year=2024&month=2&day=29', 'year=2026&month=10&day=31'])
+    assert.equal((await call(user, 'GET', `/stats?${query}`)).statusCode, 200, query);
+});
 test('goals apply tomorrow, both must be met, and historical snapshots survive later edits', async () => {
   await call(user, 'GET', '/today');
   await call(user, 'PUT', '/settings', { timerCapMinutes: 30, goalTasks: 1, goalMinutes: 2 });

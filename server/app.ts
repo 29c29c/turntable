@@ -320,9 +320,16 @@ export async function buildApp(
       .object({
         year: z.coerce.number().int().min(2000).max(2100),
         month: z.coerce.number().int().min(1).max(12).optional(),
+        day: z.coerce.number().int().min(1).max(31).optional(),
       })
+      .refine(
+        ({ year, month, day }) =>
+          day === undefined ||
+          (month !== undefined && day <= new Date(Date.UTC(year, month, 0)).getUTCDate()),
+        '请选择有效的年月日',
+      )
       .parse(req.query);
-    return domain.stats(req.currentUser!.id, query.year, query.month);
+    return domain.stats(req.currentUser!.id, query.year, query.month, query.day);
   });
 
   app.get('/api/admin/invites', async () =>

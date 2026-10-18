@@ -1444,6 +1444,39 @@ td strong {
 .chart-scroll {
   overflow: auto;
 }
+.chart-hint {
+  font-size: 11px;
+  line-height: 1.7;
+}
+.chart-bucket {
+  cursor: pointer;
+  outline: none;
+}
+.chart-bucket:hover .chart-hit-area,
+.chart-bucket:focus-visible .chart-hit-area {
+  fill: #edf3e8;
+}
+.chart-bucket:focus-visible .chart-hit-area {
+  stroke: #5d7650;
+  stroke-width: 1.5px;
+}
+.stats-scope {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 24px 0;
+}
+.stats-scope h2 {
+  font-size: 16px;
+}
+.stats-scope p {
+  font-size: 11px;
+  margin-top: 8px;
+}
+.stats-scope button {
+  flex-shrink: 0;
+}
 .stats-bottom {
   display: grid;
   grid-template-columns: 1.4fr 1fr;
