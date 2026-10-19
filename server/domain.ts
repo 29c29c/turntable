@@ -418,8 +418,8 @@ export class Domain {
             aggregate.completed += Number(item.status === 'COMPLETED');
             distribution.set(item.taskId, aggregate);
           }
-          // A timing segment proves the task was started, even if it lasted less than a second.
-          if (item.segments.length)
+          // Sum actual focus time across segments; pauses never count toward the threshold.
+          if (seconds > 60)
             history.push({
               id: item.id,
               date: day.date,

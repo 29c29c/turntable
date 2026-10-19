@@ -386,8 +386,8 @@ test('template edits and archives preserve historical names and durations', asyn
   assert.equal(stats.history[0].title, '原始名称');
   assert.equal(stats.totals.seconds, 120);
 });
-test('history requires a timing segment, including zero-second starts and expired tasks', async () => {
-  const started = await task('真正开始过');
+test('history requires more than 60 cumulative focus seconds, excluding pauses and short completions', async () => {
+  const started = await task('真正投入过');
   await select(started.id);
   const result = await draw();
   const id = result.json().item.id;
@@ -397,11 +397,21 @@ test('history requires a timing segment, including zero-second starts and expire
   await select(removed.id);
   await call(user, 'PUT', '/today/selection', { taskId: removed.id, selected: false });
   const getStats = async () => (await call(user, 'GET', '/stats?year=2026&month=10')).json();
+  assert.deepEqual((await getStats()).history, []);
+  now = new Date(now.getTime() + 59000);
+  assert.deepEqual((await getStats()).history, []);
+  now = new Date(now.getTime() + 1000);
+  assert.deepEqual((await getStats()).history, []);
+  await call(user, 'POST', `/today/${id}/pause`);
+  now = new Date(now.getTime() + 600000);
+  assert.deepEqual((await getStats()).history, []);
+  await call(user, 'POST', `/today/${id}/resume`);
+  now = new Date(now.getTime() + 1000);
   let stats = await getStats();
   assert.equal(stats.history.length, 1);
   assert.equal(stats.history[0].id, id);
   assert.equal(stats.history[0].status, 'RUNNING');
-  assert.equal(stats.history[0].seconds, 0);
+  assert.equal(stats.history[0].seconds, 61);
   await call(user, 'POST', `/today/${id}/pause`);
   assert.equal((await getStats()).history[0].status, 'PAUSED');
   now = new Date('2026-10-14T09:00:00+08:00');
@@ -409,16 +419,30 @@ test('history requires a timing segment, including zero-second starts and expire
   assert.equal(stats.history.length, 1);
   assert.equal(stats.history[0].status, 'EXPIRED');
   assert.equal(stats.history[0].date, '2026-10-13');
-  assert.equal(stats.history[0].seconds, 0);
-  // Starting the same template on a new day creates a separate history entry.
+  assert.equal(stats.history[0].seconds, 61);
+  // A new day's time is evaluated separately, even for the same template.
   await select(started.id);
   const next = await draw();
+  now = new Date(now.getTime() + 60000);
   await call(user, 'POST', `/today/${next.json().item.id}/complete`);
+  assert.equal((await getStats()).history.length, 1);
+  now = new Date('2026-10-15T09:00:00+08:00');
+  await select(started.id);
+  const qualifying = await draw();
+  now = new Date(now.getTime() + 61000);
+  await call(user, 'POST', `/today/${qualifying.json().item.id}/complete`);
   stats = await getStats();
   assert.deepEqual(
-    stats.history.map((h: { status: string }) => h.status),
-    ['COMPLETED', 'EXPIRED'],
+    stats.history.map((h: { status: string; seconds: number }) => [h.status, h.seconds]),
+    [
+      ['COMPLETED', 61],
+      ['EXPIRED', 61],
+    ],
   );
+  for (const query of ['year=2026', 'year=2026&month=10&day=14']) {
+    const filtered = (await call(user, 'GET', `/stats?${query}`)).json();
+    assert.equal(filtered.history.length, query.includes('day=') ? 0 : 2);
+  }
 });
 test('day filters apply to all statistics, preserve goals and use streaks as of the selected day', async () => {
   now = new Date('2026-09-30T23:50:00+08:00');

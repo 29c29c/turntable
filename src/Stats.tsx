@@ -236,7 +236,7 @@ export default function Stats() {
         <div>
           <h2>{scopeLabel}</h2>
           <p className="muted">
-            {selectedDay !== null ? '当天数据' : '本期汇总'} · 仅记录真正开始过的事
+            {selectedDay !== null ? '当天数据' : '本期汇总'} · 历史仅展示投入超过 1 分钟的事
           </p>
         </div>
         {selectedDay !== null && (
@@ -392,8 +392,8 @@ export default function Stats() {
                 {!stats.history.length && (
                   <p className="empty-copy">
                     {selectedDay !== null
-                      ? '这一天还没有开始过的事。'
-                      : '还没有记录。今天，先开始一件吧。'}
+                      ? '这一天还没有投入超过 1 分钟的记录。'
+                      : '投入超过 1 分钟后，记录会出现在这里。'}
                   </p>
                 )}
               </div>

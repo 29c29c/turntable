@@ -145,7 +145,7 @@ test('invite registration → tasks → equal random draw → pause/resume → c
   await expect(otherPage.locator('.today-row')).toHaveCount(3);
   await client.getByRole('button', { name: '小小进步', exact: true }).click();
   await expect(client.getByRole('heading', { name: '小小进步，也算数.' })).toBeVisible();
-  await expect(client.locator('.history-section tbody tr')).toHaveCount(1);
+  await expect(client.locator('.history-section tbody tr')).toHaveCount(0);
   await client.getByRole('button', { name: '年度', exact: true }).click();
   await expect(client.getByRole('group', { name: '每月完成任务趋势' })).toBeVisible();
   await client.getByRole('button', { name: '个人设置', exact: true }).click();

@@ -89,7 +89,7 @@ test('statistics filter every section by day, reset to totals and drill down fro
     const fifth = chart.getByRole('button', { name: `${year}年${month}月5日`, exact: false });
     const sixth = chart.getByRole('button', { name: `${year}年${month}月6日`, exact: false });
     const seventh = chart.getByRole('button', { name: `${year}年${month}月7日`, exact: false });
-    await expect(history.locator('tbody tr')).toHaveCount(3);
+    await expect(history.locator('tbody tr')).toHaveCount(2);
     await expect(history).not.toContainText('只是加入转盘');
     await expect(totals).toContainText('25 分钟');
     await expect(distribution).toHaveCount(2);
@@ -115,9 +115,9 @@ test('statistics filter every section by day, reset to totals and drill down fro
       await page.screenshot({ path: '/tmp/turntable-mobile-stats-details.png' });
     }
     await sixth.click();
-    await expect(history.locator('tbody tr')).toHaveCount(2);
+    await expect(history.locator('tbody tr')).toHaveCount(1);
     await expect(history.locator('tbody')).not.toContainText(`${prefix}-05`);
-    await expect(history).toContainText('开始后立即暂停');
+    await expect(history).not.toContainText('开始后立即暂停');
     await expect(totals).toContainText('15 分钟');
     await expect(totals.locator('strong').first()).toHaveText('0 件');
     await expect(distribution).toHaveCount(1);
@@ -126,17 +126,17 @@ test('statistics filter every section by day, reset to totals and drill down fro
     await seventh.focus();
     await seventh.press('Enter');
     await expect(history.locator('tbody tr')).toHaveCount(0);
-    await expect(history).toContainText('这一天还没有开始过的事。');
+    await expect(history).toContainText('这一天还没有投入超过 1 分钟的记录。');
     await expect(totals).toContainText('0 分钟');
     await expect(distribution).toHaveCount(0);
     await expect(goals).toContainText('当天没有设置目标。');
     await seventh.press('Space');
-    await expect(history.locator('tbody tr')).toHaveCount(3);
+    await expect(history.locator('tbody tr')).toHaveCount(2);
     await expect(page.locator('.stats-scope')).toContainText('本期汇总');
     await fifth.click();
     await expect(history.locator('tbody tr')).toHaveCount(1);
     await page.getByRole('button', { name: '查看整月' }).click();
-    await expect(history.locator('tbody tr')).toHaveCount(3);
+    await expect(history.locator('tbody tr')).toHaveCount(2);
     await expect(totals).toContainText('25 分钟');
     await fifth.click();
     await expect(history.locator('tbody tr')).toHaveCount(1);
@@ -146,13 +146,13 @@ test('statistics filter every section by day, reset to totals and drill down fro
     await page.getByRole('button', { name: '年度', exact: true }).click();
     const annualChart = page.getByRole('group', { name: '每月完成任务趋势' });
     await expect(annualChart).toBeVisible();
-    await expect(history.locator('tbody tr')).toHaveCount(3);
+    await expect(history.locator('tbody tr')).toHaveCount(2);
     await annualChart.getByRole('button', { name: `${year}年${month}月，`, exact: false }).click();
     await expect(page.getByLabel('统计月份')).toHaveValue(String(month));
     await expect(chart).toBeVisible();
-    await expect(history.locator('tbody tr')).toHaveCount(3);
-    await sixth.click();
     await expect(history.locator('tbody tr')).toHaveCount(2);
+    await sixth.click();
+    await expect(history.locator('tbody tr')).toHaveCount(1);
     await page.getByLabel('统计年份').selectOption(String(year - 1));
     await expect(history.locator('tbody tr')).toHaveCount(0);
     await expect(page.getByRole('button', { name: '查看整月' })).toHaveCount(0);
