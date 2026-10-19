@@ -2,7 +2,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { buildApp } from '../server/app.js';
-import { dayKey, dayStart } from '../server/domain.js';
+import { dayKey, dayStart, nextDayStart, previousDay } from '../server/domain.js';
 import { clearTestDb, fixturePassword, makeTestDb, seedUser } from './helpers.js';
 
 const db = makeTestDb();
@@ -69,10 +69,21 @@ after(async () => {
   await db.$disconnect();
 });
 
-test('Beijing day boundaries are independent of host timezone', () => {
-  assert.equal(dayKey(new Date('2026-10-13T15:59:59Z')), '2026-10-13');
-  assert.equal(dayKey(new Date('2026-10-13T16:00:00Z')), '2026-10-14');
-  assert.equal(dayStart('2026-10-14').toISOString(), '2026-10-13T16:00:00.000Z');
+test('Beijing task days roll over at 04:00 regardless of host timezone, month or year', () => {
+  for (const [instant, date] of [
+    ['2026-10-13T15:59:59Z', '2026-10-13'],
+    ['2026-10-13T16:00:00Z', '2026-10-13'],
+    ['2026-10-13T19:59:59.999Z', '2026-10-13'],
+    ['2026-10-13T20:00:00Z', '2026-10-14'],
+    ['2027-01-01T03:59:59+08:00', '2026-12-31'],
+    ['2027-01-01T04:00:00+08:00', '2027-01-01'],
+    ['2024-03-01T03:59:59+08:00', '2024-02-29'],
+  ])
+    assert.equal(dayKey(new Date(instant)), date, instant);
+  assert.equal(dayStart('2026-10-14').toISOString(), '2026-10-13T20:00:00.000Z');
+  assert.equal(nextDayStart('2026-10-13').toISOString(), '2026-10-13T20:00:00.000Z');
+  assert.equal(previousDay('2027-01-01'), '2026-12-31');
+  assert.equal(previousDay('2024-03-01'), '2024-02-29');
 });
 test('sessions, CSRF and Origin protect private mutations', async () => {
   assert.equal((await app.inject('/api/tasks')).statusCode, 401);
@@ -358,22 +369,117 @@ test('timer caps at 120 minutes even with no browser or maintenance requests', a
   const completed = (await call(user, 'POST', `/today/${id}/complete`)).json();
   assert.equal(completed.items[0].elapsedSeconds, 7260);
 });
-test('midnight stops yesterday precisely, unlocks today and supports manual carryover', async () => {
+test('midnight keeps the wheel locked; 04:00 caps timing, expires drafts and unlocks a new day', async () => {
   now = new Date('2026-10-13T23:50:00+08:00');
   const t = await task();
   await select(t.id);
-  await draw();
+  const first = await draw();
+  const id = first.json().item.id;
   now = new Date('2026-10-14T00:10:00+08:00');
-  const state = (await call(user, 'GET', '/today')).json();
+  let state = (await call(user, 'GET', '/today')).json();
+  assert.equal(state.date, '2026-10-13');
+  assert.equal(state.items[0].status, 'RUNNING');
+  assert.equal(state.items[0].elapsedSeconds, 1200);
+  assert.equal(state.yesterday.length, 0);
+  assert.equal((await draw()).statusCode, 409);
+  assert.equal((await call(user, 'PATCH', `/tasks/${t.id}`, { archived: true })).statusCode, 409);
+  // A draft created before midnight still belongs to the same task day.
+  const pending = await task('凌晨继续加入');
+  assert.equal(
+    (
+      await call(user, 'PUT', '/today/selection/batch', {
+        date: '2026-10-13',
+        changes: [{ taskId: pending.id, selected: true }],
+      })
+    ).statusCode,
+    200,
+  );
+  await call(user, 'POST', `/today/${id}/pause`);
+  now = new Date('2026-10-14T03:50:00+08:00');
+  await call(user, 'POST', `/today/${id}/resume`);
+  state = (await call(user, 'GET', '/today')).json();
+  assert.equal(
+    state.items.find((i: { id: string }) => i.id === id).runningDeadline,
+    '2026-10-13T20:00:00.000Z',
+  );
+  now = new Date('2026-10-14T03:59:59+08:00');
+  assert.equal((await call(user, 'GET', '/today')).json().date, '2026-10-13');
+  now = new Date('2026-10-14T04:00:00+08:00');
+  state = (await call(user, 'GET', '/today')).json();
+  assert.equal(state.date, '2026-10-14');
   assert.equal(state.items.length, 0);
-  assert.equal(state.yesterday[0].status, 'EXPIRED');
-  assert.equal(state.yesterday[0].elapsedSeconds, 600);
+  const yesterday = state.yesterday.find((i: { id: string }) => i.id === id);
+  assert.equal(yesterday.status, 'EXPIRED');
+  assert.equal(yesterday.elapsedSeconds, 1800);
+  assert.equal((await call(user, 'POST', `/today/${id}/resume`)).statusCode, 409);
+  assert.equal(
+    (
+      await call(user, 'PUT', '/today/selection/batch', {
+        date: '2026-10-13',
+        changes: [{ taskId: pending.id, selected: false }],
+      })
+    ).statusCode,
+    409,
+  );
   await select(t.id);
-  const r = await draw();
-  assert.equal(r.statusCode, 200);
-  const stats = (await call(user, 'GET', '/stats?year=2026')).json();
-  assert.equal(stats.totals.completed, 0);
-  assert.equal(stats.days[0].seconds, 600);
+  assert.equal((await draw()).statusCode, 200);
+  const stats = (await call(user, 'GET', '/stats?year=2026&month=10&day=13')).json();
+  assert.equal(stats.totals.seconds, 1800);
+  assert.equal(stats.history[0].date, '2026-10-13');
+  const nextStats = (await call(user, 'GET', '/stats?year=2026&month=10&day=14')).json();
+  assert.equal(nextStats.totals.seconds, 0);
+});
+test('early-morning completions belong to the previous year and goals activate at the next 04:00', async () => {
+  now = new Date('2026-12-31T23:50:00+08:00');
+  user = await login('fixture_user');
+  const t = await task('跨年继续投入');
+  await select(t.id);
+  const old = await draw();
+  now = new Date('2027-01-01T00:10:00+08:00');
+  assert.equal((await call(user, 'POST', `/today/${old.json().item.id}/complete`)).statusCode, 200);
+  now = new Date('2027-01-01T02:00:00+08:00');
+  const settings = (
+    await call(user, 'PUT', '/settings', {
+      timerCapMinutes: 120,
+      goalTasks: 1,
+      goalMinutes: 2,
+    })
+  ).json();
+  assert.equal(settings.goalEffectiveDay, '2027-01-01');
+  const before = (await call(user, 'GET', '/today')).json();
+  assert.equal(before.date, '2026-12-31');
+  assert.equal(before.goalTasks, null);
+  const oldYear = (await call(user, 'GET', '/stats?year=2026')).json();
+  assert.equal(oldYear.totals.completed, 1);
+  assert.equal(oldYear.totals.seconds, 1200);
+  assert.equal(oldYear.history[0].date, '2026-12-31');
+  assert.equal(oldYear.totals.activeStreak, 1);
+  const futureYear = (await call(user, 'GET', '/stats?year=2027')).json();
+  assert.equal(futureYear.totals.completed, 0);
+  assert.equal(futureYear.totals.goalDays, 0);
+  now = new Date('2027-01-01T03:59:59.999+08:00');
+  assert.equal((await call(user, 'GET', '/today')).json().date, '2026-12-31');
+  now = new Date('2027-01-01T04:00:00+08:00');
+  const after = (await call(user, 'GET', '/today')).json();
+  assert.equal(after.date, '2027-01-01');
+  assert.equal(after.goalTasks, 1);
+  assert.equal(after.goalMinutes, 2);
+  await select(t.id);
+  const next = await draw();
+  now = new Date(now.getTime() + 120000);
+  await call(user, 'POST', `/today/${next.json().item.id}/complete`);
+  const daily = (await call(user, 'GET', '/stats?year=2027&month=1&day=1')).json();
+  assert.equal(daily.totals.seconds, 120);
+  assert.equal(daily.totals.activeStreak, 2);
+  assert.equal(daily.totals.goalStreak, 1);
+  assert.equal(daily.totals.achievedDays, 1);
+  const december = (await call(user, 'GET', '/stats?year=2026&month=12')).json();
+  assert.equal(december.totals.seconds, 1200);
+  assert.equal(
+    december.days.find((d: { date: string }) => d.date === '2026-12-31').goalTasks,
+    null,
+  );
+  assert.equal((await call(user, 'GET', '/stats?year=2027')).json().totals.seconds, 120);
 });
 test('template edits and archives preserve historical names and durations', async () => {
   const t = await task('原始名称');
@@ -452,7 +558,7 @@ test('day filters apply to all statistics, preserve goals and use streaks as of 
   let result = await draw();
   now = new Date(now.getTime() + 120000);
   await call(user, 'POST', `/today/${result.json().item.id}/complete`);
-  now = new Date('2026-10-01T00:01:00+08:00');
+  now = new Date('2026-10-01T04:01:00+08:00');
   await select(t.id);
   result = await draw();
   now = new Date(now.getTime() + 180000);

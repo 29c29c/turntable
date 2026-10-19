@@ -152,7 +152,7 @@ test('invite registration → tasks → equal random draw → pause/resume → c
   await client.getByLabel('每段连续计时上限').fill('30');
   await client.getByLabel('希望完成多少件事').fill('2');
   await client.getByRole('button', { name: '保存设置' }).click();
-  await expect(client.getByText(/已安排在 .* 生效/)).toBeVisible();
+  await expect(client.locator('.save-note')).toContainText('04:00（北京时间）生效');
   await context.setOffline(true);
   await expect(
     client.getByText('暂时连接不上服务器，已暂停修改。计时以服务器记录为准，联网后自动同步。'),

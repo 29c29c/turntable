@@ -1,7 +1,7 @@
-import Fastify, { FastifyRequest, FastifyReply } from 'fastify';
+import Fastify, { type FastifyRequest, type FastifyReply } from 'fastify';
 import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
-import { PrismaClient, User } from '@prisma/client';
+import { PrismaClient, type User } from '@prisma/client';
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import argon2 from 'argon2';
 import { z, ZodError } from 'zod';

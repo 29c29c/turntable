@@ -25,7 +25,7 @@ export default function Settings({
         goalMinutes: f.get('minutes') ? Number(f.get('minutes')) : null,
       });
       onUser(user);
-      notify('已保存。计时上限适用于新计时段，目标从明天生效。');
+      notify('已保存。计时上限适用于新计时段，目标从下次北京时间 04:00 换日起生效。');
     } catch (e) {
       notify((e as Error).message);
     } finally {
@@ -100,7 +100,7 @@ export default function Settings({
                 </div>
               </label>
               <p className="muted">15～240 分钟 · 暂停后可以继续当前任务</p>
-              <p className="muted">每天按北京时间 00:00 换日，结束昨日计时并解除锁定。</p>
+              <p className="muted">每天按北京时间 04:00 换日，结束昨日计时并解除锁定。</p>
             </div>
           </section>
           <section className="settings-section">
@@ -110,7 +110,7 @@ export default function Settings({
               <p>
                 留空表示不设目标。
                 <br />
-                目标从次日生效，历史不会改变。
+                目标从下次 04:00 换日起生效，历史不会改变。
               </p>
             </div>
             <div className="settings-fields">
@@ -150,7 +150,7 @@ export default function Settings({
               {user.goalEffectiveDay && (
                 <p className="save-note">
                   <Check size={15} />
-                  已安排在 {user.goalEffectiveDay} 生效
+                  已安排在 {user.goalEffectiveDay} 04:00（北京时间）生效
                 </p>
               )}
             </div>

@@ -30,6 +30,7 @@ import {
   type Today,
   type User,
 } from './api';
+import { dayKey, dayStart, nextDayStart } from '../server/day';
 import Auth from './Auth';
 import Wheel from './Wheel';
 import Tasks, { TaskDialog } from './Tasks';
@@ -78,7 +79,12 @@ export default function App() {
     setToday(data);
   }, []);
   useEffect(() => {
-    if (today && !today.items.length) setShowSelection(true);
+    if (!today) return;
+    clearTimeout(animationTimeout.current);
+    setSpinning(false);
+    setWheelSnapshot(null);
+    setRotation(0);
+    if (!today.items.length) setShowSelection(true);
   }, [today?.date]);
   const refresh = useCallback(async () => {
     if (!user || user.mustChangePassword) return;
@@ -150,6 +156,15 @@ export default function App() {
     };
   }, [refresh, user?.mustChangePassword]);
   useEffect(() => {
+    if (!today) return;
+    const remaining = nextDayStart(today.date).getTime() - new Date(today.serverTime).getTime();
+    const delay = Math.max(0, remaining - (Date.now() - receivedAt.current)) + 50;
+    const timeout = setTimeout(() => {
+      if (!document.hidden && !mutationLock.current) void refresh();
+    }, delay);
+    return () => clearTimeout(timeout);
+  }, [today, refresh]);
+  useEffect(() => {
     const interval = setInterval(() => setTick(Date.now()), 1000);
     return () => clearInterval(interval);
   }, []);
@@ -181,6 +196,7 @@ export default function App() {
     [offline, refresh, notify],
   );
 
+  const todayDate = today?.date ?? dayKey(new Date(tick));
   const active = today?.items.find((i) => ['RUNNING', 'PAUSED'].includes(i.status));
   const pending = today?.items.filter((i) => i.status === 'PENDING') ?? [];
   const completed = today?.items.filter((i) => i.status === 'COMPLETED') ?? [];
@@ -389,13 +405,13 @@ export default function App() {
       </aside>
       <div className="workspace">
         <header className="workspace-header">
-          <span>
+          <span title="每天按北京时间凌晨 4 点换日">
             {new Intl.DateTimeFormat('zh-CN', {
               timeZone: 'Asia/Shanghai',
               month: 'long',
               day: 'numeric',
               weekday: 'long',
-            }).format(new Date())}
+            }).format(dayStart(todayDate))}
           </span>
           <div>
             <span className={`sync-indicator ${offline ? 'offline' : ''}`} />
@@ -715,7 +731,7 @@ export default function App() {
               </>
             )}
             {page === 'tasks' && <Tasks tasks={tasks} refresh={refresh} notify={notify} />}
-            {page === 'stats' && <Stats />}
+            {page === 'stats' && <Stats key={todayDate} todayDate={todayDate} />}
             {page === 'settings' && (
               <Settings key={user.id} user={user} onUser={setUser} notify={notify} />
             )}

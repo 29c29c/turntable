@@ -2,11 +2,12 @@ import { useEffect, useState } from 'react';
 import { ArrowUpRight, CalendarDays, CheckCheck, Clock3, Flame } from 'lucide-react';
 import { api, minutes, type Stats as StatsData } from './api';
 
-const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Shanghai' }));
-export default function Stats() {
+export default function Stats({ todayDate }: { todayDate: string }) {
+  const currentYear = +todayDate.slice(0, 4);
+  const currentMonth = +todayDate.slice(5, 7);
   const [period, setPeriod] = useState<'month' | 'year'>('month'),
-    [year, setYear] = useState(now.getFullYear()),
-    [month, setMonth] = useState(now.getMonth() + 1),
+    [year, setYear] = useState(currentYear),
+    [month, setMonth] = useState(currentMonth),
     [selectedDay, setSelectedDay] = useState<number | null>(null);
   const [data, setStats] = useState<StatsData | null>(null),
     [error, setError] = useState(''),
@@ -107,8 +108,8 @@ export default function Stats() {
             }}
           >
             {Array.from(
-              { length: Math.max(5, now.getFullYear() - 2020 + 1) },
-              (_, i) => now.getFullYear() - i,
+              { length: Math.max(5, currentYear - 2020 + 1) },
+              (_, i) => currentYear - i,
             ).map((y) => (
               <option key={y}>{y}</option>
             ))}
@@ -146,6 +147,7 @@ export default function Stats() {
             </span>
           </div>
           <p className="chart-hint muted">
+            每天按北京时间 04:00 换日。{' '}
             {period === 'month'
               ? '点击日期柱，查看当天的全部数据；再次点击可取消筛选。'
               : '点击月份柱，进入该月，再按日期查看每天的数据。'}
@@ -339,7 +341,7 @@ export default function Stats() {
                     ? `达标率 ${Math.round((stats.totals.achievedDays / stats.totals.goalDays) * 100)}%`
                     : selectedDay !== null
                       ? '当天没有设置目标。'
-                      : '设置一个温和的目标，明天开始记录。'}
+                      : '设置一个温和的目标，下次 04:00 换日起记录。'}
                   <br />
                   至少完成一件，就是活跃的一天。
                 </small>

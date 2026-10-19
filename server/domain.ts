@@ -1,5 +1,7 @@
 import { randomInt } from 'node:crypto';
-import { PrismaClient, Prisma, User } from '@prisma/client';
+import type { PrismaClient, Prisma, User } from '@prisma/client';
+import { dayKey, nextDayStart, previousDay } from './day.js';
+export { DAY_MS, dayKey, dayStart, nextDayStart, previousDay } from './day.js';
 
 export class AppError extends Error {
   constructor(
@@ -9,18 +11,6 @@ export class AppError extends Error {
     super(message);
   }
 }
-export const DAY_MS = 86_400_000;
-const OFFSET = 8 * 3_600_000;
-export function dayKey(date: Date): string {
-  return new Date(date.getTime() + OFFSET).toISOString().slice(0, 10);
-}
-export function dayStart(day: string): Date {
-  return new Date(`${day}T00:00:00+08:00`);
-}
-export function nextMidnight(day: string): Date {
-  return new Date(dayStart(day).getTime() + DAY_MS);
-}
-export const previousDay = (day: string) => dayKey(new Date(dayStart(day).getTime() - DAY_MS));
 export const publicUser = (u: User) => ({
   id: u.id,
   username: u.username,
@@ -87,7 +77,7 @@ export class Domain {
     for (const segment of open) {
       const cutoff = Math.min(
         segment.deadline.getTime(),
-        nextMidnight(segment.item.day.date).getTime(),
+        nextDayStart(segment.item.day.date).getTime(),
       );
       if (now.getTime() >= cutoff) {
         await tx.segment.update({ where: { id: segment.id }, data: { endedAt: new Date(cutoff) } });
@@ -112,7 +102,7 @@ export class Domain {
       orderBy: { date: 'desc' },
     });
     let missingDate = latest
-      ? dayKey(nextMidnight(latest.date))
+      ? dayKey(nextDayStart(latest.date))
       : dayKey(user.createdAt) < date
         ? dayKey(user.createdAt)
         : date;
@@ -130,7 +120,7 @@ export class Domain {
         goalTasks: pendingApplies ? user.pendingGoalTasks : user.goalTasks,
         goalMinutes: pendingApplies ? user.pendingGoalMinutes : user.goalMinutes,
       });
-      missingDate = dayKey(nextMidnight(missingDate));
+      missingDate = dayKey(nextDayStart(missingDate));
     }
     if (missing.length) await tx.day.createMany({ data: missing, skipDuplicates: true });
     if (user.goalEffectiveDay && user.goalEffectiveDay <= date) {
@@ -298,7 +288,7 @@ export class Domain {
       data: {
         itemId,
         startedAt: now,
-        deadline: new Date(Math.min(now.getTime() + cap * 60_000, nextMidnight(date).getTime())),
+        deadline: new Date(Math.min(now.getTime() + cap * 60_000, nextDayStart(date).getTime())),
       },
     });
   }
@@ -347,7 +337,7 @@ export class Domain {
             timerCapMinutes: data.timerCapMinutes,
             pendingGoalTasks: data.goalTasks,
             pendingGoalMinutes: data.goalMinutes,
-            goalEffectiveDay: dayKey(nextMidnight(dayKey(now))),
+            goalEffectiveDay: dayKey(nextDayStart(dayKey(now))),
           },
         }),
       );
