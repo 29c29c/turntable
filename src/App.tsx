@@ -484,6 +484,7 @@ export default function App() {
             {(page === 'planner' || page === 'review' || page === 'list') && today && (
               <Planner
                 key={user.id}
+                userId={user.id}
                 today={today}
                 notify={notify}
                 view={page}
@@ -635,7 +636,9 @@ export default function App() {
                             <Plus size={19} />
                           </button>
                         </div>
-                        <p className="muted list-intro">今日计划自动加入，也可从长期任务库勾选。</p>
+                        <p className="muted list-intro">
+                          今日计划按科目和项目设置自动加入，也可从长期任务库勾选。
+                        </p>
                         <div className="today-list">
                           {today.items
                             .filter((i) => i.status !== 'COMPLETED')

@@ -3,6 +3,7 @@ import { ArrowRight, ArchiveRestore } from 'lucide-react';
 import {
   addDays,
   projectTitle,
+  subjectWheel,
   newEntry,
   type Book,
   type Column,
@@ -63,6 +64,7 @@ export function BlockForm({
   const [start, setStart] = useState(range.start),
     [end, setEnd] = useState(range.end);
   const primary = layout.columns.find((c) => c.id === range.columns[0]);
+  const wheelAllowed = subjectWheel(layout, primary?.subject);
   const items = editing ? book.entries.filter((e) => e.block === editing.id) : [];
   const reviews = items.filter((e) => e.rounds).length;
   const fullName = [primary?.subject, primary?.title, name.trim() || '项目名称']
@@ -151,8 +153,13 @@ export function BlockForm({
           </small>
         )}
         <label className="inline">
-          <input type="checkbox" checked={wheel} onChange={(e) => setWheel(e.target.checked)} />
-          自动加入转盘
+          <input
+            type="checkbox"
+            disabled={!wheelAllowed}
+            checked={wheelAllowed && wheel}
+            onChange={(e) => setWheel(e.target.checked)}
+          />
+          {wheelAllowed ? '自动加入转盘' : '科目已关闭转盘'}
         </label>
         <small>
           {editing

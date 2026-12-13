@@ -2,6 +2,7 @@ import {
   annualView,
   columnLabel,
   isArchived,
+  isDraft,
   addDays,
   distance,
   projectOf,
@@ -105,12 +106,12 @@ export async function exportSheet({ entries, layout }: Book, year: number) {
     .map((e) => [
       e.date,
       e.title,
-      projectOf(layout, e).title,
+      isDraft(layout, e) ? '' : projectOf(layout, e).title,
       e.note ?? '',
       e.original,
       e.finished ?? '',
       e.delays ?? 0,
-      e.source ? '复习' : '',
+      isDraft(layout, e) ? '待安排' : e.source ? '复习' : '',
       { done: '已完成', skip: '跳过', todo: '待办' }[e.status],
     ]);
   utils.book_append_sheet(

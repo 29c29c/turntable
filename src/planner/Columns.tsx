@@ -1,6 +1,13 @@
 import { useMemo, useState } from 'react';
 import { Archive, ArchiveRestore, Plus, Trash2 } from 'lucide-react';
-import { columnLabel, type Column, type Layout, type Entry } from '../../server/planning';
+import {
+  columnLabel,
+  subjectWheel,
+  isDraft,
+  type Column,
+  type Layout,
+  type Entry,
+} from '../../server/planning';
 import { parseTable } from './sheet';
 
 export function taskColumn(title: string, subject?: string): Column {
@@ -33,6 +40,21 @@ function lastSubjectIndex(columns: Column[], subject?: string) {
     .lastIndexOf(subject);
 }
 
+export function SubjectWheelField({ layout, subject }: { layout: Layout; subject: string }) {
+  const enabled = subjectWheel(layout, subject);
+  return (
+    <label className="inline">
+      <input
+        key={subject + String(enabled)}
+        name="subjectWheel"
+        type="checkbox"
+        defaultChecked={enabled}
+      />
+      允许本科目加入转盘
+    </label>
+  );
+}
+
 export function ColumnForm({
   layout,
   editing,
@@ -49,7 +71,7 @@ export function ColumnForm({
   after?: Column;
   entries: Entry[];
   busy: boolean;
-  save: (columns: Column[], focusId: string) => void;
+  save: (columns: Column[], focusId: string, setting?: Layout['subjectSettings'][number]) => void;
   archive: (c: Column) => void;
   remove: (c: Column) => void;
   insert: (c: Column) => void;
@@ -74,6 +96,7 @@ export function ColumnForm({
     ),
   ];
   const tasks = editing ? entries.filter((e) => e.column === editing.id) : [];
+  const planned = tasks.filter((e) => !isDraft(layout, e));
   const valid = titles.length > 0 && titles.every((t) => t && t.length <= 100);
   return (
     <>
@@ -83,6 +106,11 @@ export function ColumnForm({
           ev.preventDefault();
           if (!valid || busy) return;
           const subjectName = subject.trim() || undefined;
+          const wheel = new FormData(ev.currentTarget).has('subjectWheel');
+          const setting =
+            subjectName && wheel !== subjectWheel(layout, subjectName)
+              ? { subject: subjectName, wheel }
+              : undefined;
           const columns = [...layout.columns];
           if (editing) {
             const i = columns.findIndex((c) => c.id === editing.id);
@@ -92,7 +120,7 @@ export function ColumnForm({
               const last = lastSubjectIndex(columns, subjectName);
               columns.splice(last < 0 ? i : last + 1, 0, moved);
             }
-            save(columns, editing.id);
+            save(columns, editing.id, setting);
             return;
           }
           const added = titles.map((t) => taskColumn(t, subjectName));
@@ -105,7 +133,7 @@ export function ColumnForm({
                 : columns.length;
           columns.splice(index, 0, ...added);
           revealColumn(columns, added[0].id);
-          save(columns, added[0].id);
+          save(columns, added[0].id, setting);
         }}
       >
         <label>
@@ -170,6 +198,7 @@ export function ColumnForm({
             </button>
           </div>
         )}
+        {subject.trim() && <SubjectWheelField layout={layout} subject={subject.trim()} />}
         {!editing && subjects.includes(subject.trim()) && (
           <small>
             {atEnd
@@ -190,7 +219,9 @@ export function ColumnForm({
           </button>
           <hr />
           <div className="summary-line">
-            已完成 {tasks.filter((e) => e.status === 'done').length} / {tasks.length} 项
+            已完成 {planned.filter((e) => e.status === 'done').length} / {planned.length} 项
+            {tasks.length > planned.length &&
+              ' · 待安排 ' + (tasks.length - planned.length) + ' 项'}
           </div>
           <button className="column-action" disabled={busy} onClick={() => archive(editing)}>
             <Archive />
@@ -252,6 +283,7 @@ export function ArchivePanel({
       {!columns.length && <p>没有匹配的归档列。</p>}
       {columns.map((c) => {
         const items = byColumn.get(c.id)!;
+        const planned = items.filter((e) => !isDraft(layout, e));
         return (
           <section className="archive-row" key={c.id}>
             <button
@@ -261,8 +293,10 @@ export function ArchivePanel({
             >
               <strong>{columnLabel(c)}</strong>
               <small>
-                {c.archivedOn} 归档 · 完成 {items.filter((e) => e.status === 'done').length} /{' '}
-                {items.length} 项
+                {c.archivedOn} 归档 · 完成 {planned.filter((e) => e.status === 'done').length} /{' '}
+                {planned.length} 项
+                {items.length > planned.length &&
+                  ' · 待安排 ' + (items.length - planned.length) + ' 项'}
               </small>
             </button>
             <button className="column-action" disabled={busy} onClick={() => restore(c)}>
@@ -275,7 +309,10 @@ export function ArchivePanel({
                 {items.map((e) => (
                   <div key={e.id} className={e.status}>
                     <small>
-                      {e.date} · {{ todo: '待办', done: '已完成', skip: '跳过' }[e.status]}
+                      {e.date} ·{' '}
+                      {isDraft(layout, e)
+                        ? '待安排'
+                        : { todo: '待办', done: '已完成', skip: '跳过' }[e.status]}
                     </small>
                     <div>{e.title}</div>
                     {e.note && <small>{e.note}</small>}

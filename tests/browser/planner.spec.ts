@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { makeTestDb, seedUser, fixturePassword } from '../helpers';
-import { addDays } from '../../server/planning';
+import { addDays, emptyLayout, newEntry, reviews } from '../../server/planning';
+import { dayKey } from '../../server/day';
 import * as xlsx from 'xlsx';
 import { readFileSync } from 'node:fs';
 
@@ -217,6 +218,12 @@ test('independent homework maps by subject and type, read-only by day', async ({
     await expect(cell(0)).toHaveAttribute('aria-readonly', 'true');
     await expect(cell(0).locator('button')).toHaveCSS('border-top-style', 'dashed');
     await expect(cell(0).locator('.move-grip,.handle,.cell-details')).toHaveCount(0);
+    const filter = page.getByRole('switch', { name: '隐藏今日空列' });
+    await filter.click();
+    await expect(head).toHaveCount(1);
+    await expect(head).toHaveClass(/projection-title/);
+    await expect(page.locator('.now .review-projection')).toHaveText('数据结构课本');
+    await filter.click();
     await cell(0).getByText('数据结构课本').click();
     await expect(page.locator('.rv-day')).toContainText('第二章作业');
     await when.fill('');
@@ -456,7 +463,7 @@ test('project borders, inline editing, merged headings, next rows and zoom', asy
       await drag('.handle', 3);
       await expect(cell(3)).toContainText('新闻04');
       await cell(0).locator('.frame-name').click();
-      await drag('.move-grip', -1);
+      await drag('.move-grip', 2);
       await expect(cell(-1)).toContainText('新闻01');
       await expect(cell(2)).toHaveClass(/frame-end/);
       await page.getByTitle('撤销', { exact: true }).click();
@@ -670,7 +677,7 @@ test('a manually selected frame follows its blank days and its linked news proje
     await cell(2).click({ modifiers: ['Shift'] });
     await expect(page.locator('.frame-picked')).toHaveCount(0);
     const start = (await page.locator('.move-grip').boundingBox())!,
-      end = (await cell(1, 1).boundingBox())!;
+      end = (await cell(3, 1).boundingBox())!;
     await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
     await page.mouse.down();
     await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2, { steps: 8 });
@@ -697,6 +704,350 @@ test('a manually selected frame follows its blank days and its linked news proje
     await page.getByLabel('查看日期').fill(addDays(date, 1));
     await expect(page.locator('.rv-day')).toContainText('新学12/1');
     await expect(page.locator('.rv-day')).toContainText('复习11/30');
+  } finally {
+    await page.close();
+    await db.user.delete({ where: { id: user.id } });
+    await db.$disconnect();
+  }
+});
+
+test('bottom-centre grip moves a whole selection without filling or losing its marks', async ({
+  page,
+}, info) => {
+  const db = makeTestDb(),
+    user = await seedUser(db, 'grip_' + Date.now());
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const grid = page.getByRole('grid');
+  try {
+    await page.goto('/');
+    await page.getByLabel('用户名', { exact: true }).fill(user.username);
+    await page.getByLabel('密码', { exact: true }).fill(fixturePassword);
+    await button('进入个人年表').click();
+    const date = (await grid.locator('.now .sheet-cell').first().getAttribute('data-date'))!;
+    const cell = (n: number, col = 0) =>
+      grid.locator('[data-date="' + addDays(date, n) + '"][data-col="' + col + '"]');
+    const grip = grid.locator('.move-grip');
+    async function gripCentre(top: number, bottom: number, last: number) {
+      const a = (await cell(top).boundingBox())!,
+        b = (await cell(bottom, last).boundingBox())!,
+        g = (await grip.boundingBox())!;
+      const x = g.x + g.width / 2,
+        y = g.y + g.height / 2;
+      expect(Math.abs(x - (a.x + b.x + b.width) / 2)).toBeLessThan(2);
+      expect(Math.abs(y - (b.y + b.height))).toBeLessThan(2);
+      return { x, y };
+    }
+    for (const [i, title] of ['阅读', '听力'].entries()) {
+      await cell(i, i).dblclick();
+      await page.getByLabel('编辑单元格').fill(title);
+      await page.getByLabel('编辑单元格').press('Enter');
+      await expect(cell(i, i)).toHaveText(title);
+    }
+    await cell(0).click();
+    await button('绿色 · 已完成').click();
+    await expect(cell(0)).toHaveClass(/done/);
+    const single = await gripCentre(0, 0, 0);
+    const next = (await cell(1).boundingBox())!;
+    await page.mouse.move(single.x, single.y);
+    await page.mouse.down();
+    await page.mouse.move(single.x, next.y + next.height / 2, { steps: 5 });
+    await page.mouse.up();
+    await expect(cell(1)).toHaveText('阅读');
+    await expect(cell(1)).toHaveClass(/done/);
+    await expect(cell(0)).toHaveText('');
+    await button('撤销').click();
+    await expect(cell(0)).toHaveText('阅读');
+    await cell(0).click();
+    await cell(1, 1).click({ modifiers: ['Shift'] });
+    await expect(grid.locator('.chosen')).toHaveCount(4);
+    await expect(cell(1, 1).locator('.handle')).toBeVisible();
+    const from = await gripCentre(0, 1, 1);
+    const dest = (await cell(3).boundingBox())!;
+    const to = { x: from.x - 2, y: dest.y + dest.height };
+    if (info.project.name === 'mobile') {
+      const touch = await page.context().newCDPSession(page);
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [from] });
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [to] });
+      await expect(grid.locator('.sheet-cell.drop')).toHaveCount(4);
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await touch.detach();
+    } else {
+      await page.mouse.move(from.x, from.y);
+      await page.mouse.down();
+      await page.mouse.move(to.x, to.y, { steps: 8 });
+      await expect(grid.locator('.sheet-cell.drop')).toHaveCount(4);
+      await page.mouse.up();
+    }
+    await expect(cell(2)).toHaveText('阅读');
+    await expect(cell(2)).toHaveClass(/done/);
+    await expect(cell(3, 1)).toHaveText('听力');
+    await expect(cell(0)).toHaveText('');
+    await expect(cell(1, 1)).toHaveText('');
+    await gripCentre(2, 3, 1);
+    await grid.screenshot({ path: '/tmp/tt-grip-' + info.project.name + '.png', scale: 'css' });
+    await button('撤销').click();
+    await expect(cell(0)).toHaveText('阅读');
+    await expect(cell(1, 1)).toHaveText('听力');
+    await expect(cell(2)).toHaveText('');
+  } finally {
+    await page.close();
+    await db.user.delete({ where: { id: user.id } });
+    await db.$disconnect();
+  }
+});
+
+test('paste replaces stacked tasks and linked rounds in one undoable edit', async ({ page }) => {
+  const db = makeTestDb();
+  const user = await seedUser(db, 'paste_' + Date.now());
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const date = dayKey(new Date()),
+    layout = emptyLayout();
+  const rounds = [{ days: 1, label: '复习' }];
+  layout.projects.push({
+    id: 'project',
+    title: '新闻',
+    color: '#537fc3',
+    category: '学习',
+    wheel: true,
+  });
+  layout.blocks.push({
+    id: 'frame',
+    project: 'project',
+    columns: ['col-0'],
+    start: date,
+    end: date,
+    table: 'news',
+  });
+  layout.tables.push({
+    id: 'news',
+    project: 'project',
+    kind: 'linked',
+    note: '',
+    title: '回顾',
+    rounds,
+  });
+  const tasks = ['旧任务', '叠加任务'].map((title, order) => ({
+    ...newEntry(title, date, 'col-0'),
+    order,
+    block: 'frame',
+    project: 'project',
+    table: 'news',
+    rounds,
+    status: 'done' as const,
+    finished: date,
+  }));
+  const entries = [
+    ...tasks,
+    ...tasks.flatMap((e) => reviews(layout, e)),
+    newEntry('保留', date, 'col-1'),
+    newEntry('旧进度', addDays(date, 1), 'col-0'),
+  ];
+  try {
+    await db.planner.create({ data: { userId: user.id, layout } });
+    await db.planEntry.createMany({
+      data: entries.map((e) => ({
+        userId: user.id,
+        id: e.id,
+        date: e.date,
+        sourceId: e.source,
+        content: e,
+      })),
+    });
+    await page.goto('/');
+    await page.getByLabel('用户名', { exact: true }).fill(user.username);
+    await page.getByLabel('密码', { exact: true }).fill(fixturePassword);
+    await button('进入个人年表').click();
+    const grid = page.getByRole('grid');
+    const cell = (day: number, col = 0) =>
+      grid.locator('[data-date="' + addDays(date, day) + '"][data-col="' + col + '"]');
+    const paste = (...texts: string[]) =>
+      grid.evaluate((el, values) => {
+        for (const value of values) {
+          const data = new DataTransfer();
+          data.setData('text/plain', value);
+          el.dispatchEvent(
+            new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
+          );
+        }
+      }, texts);
+    await expect(cell(0)).toContainText('+1');
+    await cell(0).locator('.cell-copy').click();
+    await paste('新任务\t\n新进度\t补充');
+    await expect(cell(0)).toContainText('新任务');
+    await expect(grid.locator('.cell-count')).toHaveCount(0);
+    await expect(cell(0)).toHaveClass(/done/);
+    await expect(cell(0, 1)).toHaveText('保留');
+    await expect(cell(1)).toHaveText('新进度');
+    await expect(cell(1, 1)).toHaveText('补充');
+    await button('周期复习').click();
+    await expect(page.getByLabel('条目名称')).toHaveCount(1);
+    await expect(page.getByLabel('复习 · 新任务 日期')).toHaveValue(addDays(date, 1));
+    await button('撤销').click();
+    await expect(page.getByLabel('条目名称')).toHaveCount(2);
+    await expect(page.getByLabel('复习 · 叠加任务 日期')).toHaveValue(addDays(date, 1));
+    await button('个人年表').click();
+    await expect(cell(0)).toContainText('+1');
+    await expect(cell(1)).toHaveText('旧进度');
+    await expect(cell(1, 1)).toHaveText('');
+    await cell(1).locator('.cell-copy').click();
+    await paste('第一次\t\t\t\t\t扩展一', '第二次\t\t\t\t\t扩展二');
+    await expect(cell(1)).toHaveText('第二次');
+    await expect(cell(1, 5)).toHaveText('扩展二');
+    await expect(grid.locator('.col-title')).toHaveCount(6);
+    await button('撤销').click();
+    await expect(cell(1)).toHaveText('第一次');
+    await expect(cell(1, 5)).toHaveText('扩展一');
+  } finally {
+    await page.close();
+    await db.user.delete({ where: { id: user.id } });
+    await db.$disconnect();
+  }
+});
+
+test('hide empty columns uses today, preserves marks and reveals filtered search results', async ({
+  page,
+}, info) => {
+  const db = makeTestDb();
+  const user = await seedUser(db, 'filter_' + Date.now());
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const filter = page.getByRole('switch', { name: '隐藏今日空列' });
+  const head = page.locator('.col-title');
+  const date = dayKey(new Date());
+  const layout = emptyLayout();
+  layout.columns[0].subject = '日语';
+  layout.columns[1].subject = '娱乐';
+  layout.columns[2].subject = '数学';
+  layout.projects.push({
+    id: 'p',
+    title: '电影',
+    color: '#537fc3',
+    category: '娱乐',
+    wheel: false,
+  });
+  layout.blocks.push({
+    id: 'box',
+    project: 'p',
+    columns: ['col-1', 'col-2'],
+    start: date,
+    end: addDays(date, 1),
+  });
+  const entries = [
+    newEntry('日语草稿', date, 'col-0'),
+    { ...newEntry('今日观影', date, 'col-1'), block: 'box', project: 'p', status: 'done' as const },
+    { ...newEntry('明日计划', addDays(date, 1), 'col-2'), block: 'box', project: 'p' },
+  ];
+  try {
+    await db.planner.create({ data: { userId: user.id, layout } });
+    await db.planEntry.createMany({
+      data: entries.map((e) => ({ userId: user.id, id: e.id, date: e.date, content: e })),
+    });
+    await page.goto('/');
+    await page.getByLabel('用户名', { exact: true }).fill(user.username);
+    await page.getByLabel('密码', { exact: true }).fill(fixturePassword);
+    await button('进入个人年表').click();
+    await expect(filter).not.toBeChecked();
+    await expect(head).toHaveCount(5);
+    await page.locator('.now .sheet-cell').nth(1).locator('.cell-copy').click();
+    await filter.click();
+    await expect(head).toHaveText(['任务 2']);
+    await expect(page.locator('.subject-settings')).toHaveText(['娱乐']);
+    await expect(page.locator('.now .sheet-cell.done')).toHaveAttribute('aria-selected', 'true');
+    await page.reload();
+    await expect(filter).toBeChecked();
+    await expect(head).toHaveCount(1);
+    await filter.scrollIntoViewIfNeeded();
+    await page.screenshot({
+      path: '/tmp/tt-empty-columns-' + info.project.name + '.png',
+      scale: 'css',
+    });
+    await page.getByTitle('搜索', { exact: true }).click();
+    await page.getByPlaceholder('搜索任务或备注').fill('日语草稿');
+    await page.locator('.search-result').click();
+    await expect(filter).not.toBeChecked();
+    await expect(head).toHaveCount(5);
+    await expect(page.locator('.now .sheet-cell[aria-selected="true"]')).toContainText('日语草稿');
+    await button('关闭侧栏').click();
+    await filter.click();
+    await page.locator('.now .cell-copy').click();
+    page.once('dialog', (dialog) => dialog.accept());
+    await page.getByRole('grid').press('Delete');
+    await expect(head).toHaveCount(0);
+    await button('显示全部列').click();
+    await expect(head).toHaveCount(5);
+    await expect(page.locator('.now .annual-draft')).toContainText('日语草稿');
+    await expect(page.getByRole('grid')).toContainText('明日计划');
+  } finally {
+    await page.close();
+    await db.user.delete({ where: { id: user.id } });
+    await db.$disconnect();
+  }
+});
+
+test('drafts require a frame and subject wheel settings persist without hiding scheduled work', async ({
+  page,
+}, info) => {
+  const db = makeTestDb(),
+    user = await seedUser(db, 'subject_wheel_' + Date.now());
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const saved = () => expect(page.getByText('已保存', { exact: true })).toBeVisible();
+  const cell = page.locator('.now .sheet-cell').first();
+  const enabled = page.getByRole('checkbox', { name: '允许本科目加入转盘' });
+  try {
+    await page.goto('/');
+    await page.getByLabel('用户名', { exact: true }).fill(user.username);
+    await page.getByLabel('密码', { exact: true }).fill(fixturePassword);
+    await button('进入个人年表').click();
+    await button('任务 1 列设置').click();
+    await page.getByLabel('任务类型', { exact: true }).fill('电影');
+    await page.getByLabel('科目（可选）').fill('娱乐');
+    await expect(enabled).not.toBeChecked();
+    await button('保存列设置').click();
+    await saved();
+    await cell.dblclick();
+    const edit = page.getByLabel('编辑单元格');
+    await edit.fill('放映计划');
+    await edit.press('Enter');
+    await expect(cell).toHaveClass(/annual-draft/);
+    await page.getByTitle('搜索', { exact: true }).click();
+    await page.getByLabel('只看待安排草稿').check();
+    await expect(page.locator('.search-result')).toContainText('放映计划');
+    await button('关闭侧栏').click();
+    await button('今日清单').click();
+    await expect(page.locator('.checklist')).not.toContainText('放映计划');
+    await button('个人年表').click();
+    await cell.locator('.cell-copy').click();
+    await button('框成项目').click();
+    await expect(page.getByLabel('科目已关闭转盘')).toBeDisabled();
+    await page.getByLabel('项目名称').fill('周末观影');
+    await button('创建项目框').click();
+    await expect(cell).toHaveClass(/framed/);
+    await button('今日清单').click();
+    await expect(page.locator('.checklist')).toContainText('娱乐-电影-周末观影');
+    await expect(page.locator('.checklist')).toContainText('不参与转盘');
+    await button('转个开始').click();
+    await expect(page.locator('.today-list')).not.toContainText('放映计划');
+    await button('个人年表').click();
+    await button('娱乐 科目设置').click();
+    await expect(enabled).not.toBeChecked();
+    await page.screenshot({
+      path: '/tmp/tt-subject-wheel-' + info.project.name + '.png',
+      scale: 'css',
+    });
+    await enabled.check();
+    await button('保存科目设置').click();
+    await saved();
+    await page.reload();
+    await button('娱乐 科目设置').click();
+    await expect(enabled).toBeChecked();
+    await button('关闭侧栏').click();
+    await button('转个开始').click();
+    await expect(page.locator('.today-list')).toContainText('放映计划');
+    await button('个人年表').click();
+    await cell.locator('.frame-name').click();
+    await button('解除项目框').click();
+    await expect(cell).toHaveClass(/annual-draft/);
+    await button('转个开始').click();
+    await expect(page.locator('.today-list')).not.toContainText('放映计划');
   } finally {
     await page.close();
     await db.user.delete({ where: { id: user.id } });

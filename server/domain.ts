@@ -1,6 +1,8 @@
 import { readLayout, entriesFor, groupOf, finishPlan, syncDay } from './planner.js';
 import {
   byOrder,
+  blockedTaskIds,
+  isDraft,
   projectTitle,
   projectOf,
   isWork,
@@ -80,7 +82,11 @@ async function settle(tx: Tx, userId: string, from: string, until: string) {
   const groups = new Map<string, Progress[]>();
   for (const e of entries.sort(byOrder)) {
     // Archiving a finished column before 04:00 must not discard today's marks.
-    if (!isWork(layout, e) && !(e.status !== 'todo' && isArchived(layout, e))) continue;
+    if (
+      isDraft(layout, e) ||
+      (!isWork(layout, e) && !(e.status !== 'todo' && isArchived(layout, e)))
+    )
+      continue;
     if (!groups.has(e.date)) groups.set(e.date, []);
     groups.get(e.date)!.push(progressRow(layout, e));
   }
@@ -190,7 +196,7 @@ export class Domain {
     return this.locked(userId, async (tx, now, user) => {
       const day = await this.ensureDay(tx, user, now);
       const { layout, revision } = await readLayout(tx, userId);
-      await syncDay(tx, userId, day, layout);
+      const blocked = await syncDay(tx, userId, day, layout);
       const items = await tx.dailyItem.findMany({
         where: { dayId: day.id, selected: true },
         include: itemInclude,
@@ -213,7 +219,10 @@ export class Domain {
         goalMinutes: day.goalMinutes,
         plannerRevision: revision,
         items: items.map((i) => ({ ...serializeItem(i, now), ...groupOf(i, layout) })),
-        yesterday: yesterday.map((i) => serializeItem(i, now)),
+        blockedTaskIds: blocked,
+        yesterday: yesterday
+          .filter((i) => !blocked.includes(i.taskId!))
+          .map((i) => serializeItem(i, now)),
       };
     });
   }
@@ -222,6 +231,8 @@ export class Domain {
     return this.locked(userId, async (tx, now, user) => {
       const task = await tx.task.findFirst({ where: { id: taskId, userId, archived: false } });
       if (!task) throw new AppError(404, '任务不存在或已归档');
+      if (selected && blockedTaskIds((await readLayout(tx, userId)).layout).includes(taskId))
+        throw new AppError(409, '关联科目已关闭转盘');
       const day = await this.ensureDay(tx, user, now);
       const old = await tx.dailyItem.findUnique({
         where: { dayId_taskId: { dayId: day.id, taskId } },
@@ -247,6 +258,9 @@ export class Domain {
     return this.locked(userId, async (tx, now, user) => {
       if (date !== dayKey(now)) throw new AppError(409, '已进入新的一天，请重新勾选今日任务');
       const day = await this.ensureDay(tx, user, now);
+      const blocked = new Set(blockedTaskIds((await readLayout(tx, userId)).layout));
+      if (changes.some((change) => change.selected && blocked.has(change.taskId)))
+        throw new AppError(409, '关联科目已关闭转盘');
       const taskIds = changes.map((change) => change.taskId);
       const tasks = await tx.task.findMany({
         where: { id: { in: taskIds }, userId, archived: false },

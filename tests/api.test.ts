@@ -769,6 +769,9 @@ test('permanent deletion cascades all user records and rejects stale sessions', 
 import {
   newEntry,
   emptyLayout,
+  isWork,
+  inWheel,
+  setSubjectWheel,
   addDays,
   schedule,
   applyPatch,
@@ -906,12 +909,25 @@ test('planner projects, partial work, timing, automatic reviews and reversible l
   assert.equal((await stats()).totals.seconds, 115);
 });
 
+function framedLayout(date: string, end = date) {
+  const layout = emptyLayout();
+  const id = randomUUID();
+  layout.projects.push({ id, title: '新闻', color: '#538fc3', wheel: true, category: '学习' });
+  layout.blocks.push({ id: randomUUID(), project: id, columns: ['col-0'], start: date, end });
+  return layout;
+}
+
 test('manual marks settle exactly once at 04:00, without creating a timer', async () => {
+  const layout = framedLayout(dayKey(now));
   const entry = { ...newEntry('只用颜色', dayKey(now), 'col-0'), wheel: false };
   const write = (revision: number, status: string) =>
     call(user, 'PATCH', '/planner', {
       revision,
-      patch: { put: [{ ...entry, status }], remove: [] },
+      patch: {
+        layout: revision === 0 ? layout : undefined,
+        put: [{ ...entry, status }],
+        remove: [],
+      },
     });
   const stats = async () => (await call(user, 'GET', '/stats?year=2026')).json();
   for (const [i, status] of ['done', 'todo', 'skip', 'done'].entries())
@@ -931,9 +947,9 @@ test('manual marks settle exactly once at 04:00, without creating a timer', asyn
 
 test('linked schedules follow edits without duplicating completed rounds', async () => {
   const date = dayKey(now),
-    layout = emptyLayout(),
+    layout = framedLayout(date),
     table = randomUUID(),
-    project = 'default-col-0';
+    project = layout.projects[0].id;
   const rounds = [1, 3, 7, 14].map((days) => ({ days, label: '回顾' + days }));
   layout.tables.push({ id: table, title: '周期回顾', project, note: '', kind: 'linked', rounds });
   const root = { ...newEntry('第一次学习', date, 'col-0'), rounds, table, project, status: 'done' };
@@ -967,7 +983,7 @@ test('linked schedules follow edits without duplicating completed rounds', async
 
 test('archive only one column, preserve reviews and history, and restore pending work', async () => {
   const date = dayKey(now);
-  const layout = emptyLayout();
+  const layout = framedLayout(date, addDays(date, 1));
   const col = layout.columns[0];
   col.subject = '日语';
   col.title = '读新闻';
@@ -975,10 +991,10 @@ test('archive only one column, preserve reviews and history, and restore pending
   layout.columns[1].title = '听力';
   const rounds = [{ days: 1, label: '复习' }];
   const table = randomUUID();
-  const project = 'default-' + col.id;
+  const project = layout.projects[0].id;
   layout.tables.push({ id: table, title: '阅读回顾', project, kind: 'linked', note: '', rounds });
   const first = { ...newEntry('第一篇', date, col.id), rounds, table, project, order: 0 };
-  // Both tasks explicitly belong to the same legacy group, so draw order is deterministic.
+  // Both tasks explicitly belong to the same frame, so draw order is deterministic.
   const second = { ...newEntry('第二篇', date, col.id), project, order: 1 };
   const later = newEntry('第三篇', addDays(date, 1), col.id);
   const marked = { ...newEntry('手动完成', date, col.id), status: 'done' };
@@ -995,7 +1011,7 @@ test('archive only one column, preserve reviews and history, and restore pending
   assert.equal((await write(2)).statusCode, 200);
   const items = (await today()).items;
   assert.equal(items.length, 1);
-  assert.equal(items[0].groupTitle, '日语 · 读新闻');
+  assert.equal(items[0].groupTitle, '日语-读新闻-新闻');
   assert.equal(items[0].status, 'COMPLETED');
   assert.equal((await write(3, [{ ...second, title: '覆盖' }])).statusCode, 409);
   now = nextDayStart(date);
@@ -1130,10 +1146,7 @@ test('removing a review table from an archived project keeps annual tasks, inclu
     items.find((i: { planId: string }) => i.planId === root.id).groupTitle,
     '408-王道课程-计算机网络',
   );
-  assert.equal(
-    items.find((i: { planId: string }) => i.planId === unframed.id).groupTitle,
-    '临时阅读',
-  );
+  assert.ok(!items.some((i: { planId: string }) => i.planId === unframed.id));
   const saved = (await get()).entries.find((e) => e.id === root.id)!;
   await write(1, { put: [{ ...saved, status: 'done' }], remove: [] });
   layout.blocks[0].archivedOn = date;
@@ -1199,7 +1212,7 @@ test('column migration preserves inherited task membership without applying it t
     200,
   );
   const items = (await call(user, 'GET', '/today')).json().items;
-  assert.equal(items.find((i: { planId: string }) => i.planId === c.id).groupTitle, c.title);
+  assert.deepEqual(items, []);
 });
 
 test('independent reviews share a type column, keep their own stable project IDs and follow renames', async () => {
@@ -1274,4 +1287,109 @@ test('independent reviews share a type column, keep their own stable project IDs
   assert.equal(after.columns[1].type, 'review');
   assert.equal(after.columns[1].title, '课后习题');
   assert.equal(kept.entries.length, 3);
+});
+
+test('unframed notes stay drafts even when marked, archived or explicitly enabled for the wheel', async () => {
+  const date = dayKey(now);
+  const layout = emptyLayout();
+  const a = { ...newEntry('待安排', date, 'col-0'), wheel: true };
+  const b = { ...newEntry('标过色', date, 'col-0'), status: 'done' as const };
+  const c = { ...newEntry('以后再定', date, 'col-1'), status: 'done' as const };
+  const write = async (revision: number, put: Book['entries']) => {
+    const r = await call(user, 'PATCH', '/planner', {
+      revision,
+      patch: { layout, put, remove: [] },
+    });
+    assert.equal(r.statusCode, 200, r.body);
+  };
+  await write(0, [a, b, c]);
+  assert.equal(inWheel(layout, a), false);
+  assert.equal((await draw()).statusCode, 409);
+  layout.columns[1].archivedOn = date;
+  await write(1, []);
+  now = nextDayStart(date);
+  const stats = (await call(user, 'GET', '/stats?year=2026')).json();
+  assert.equal(stats.totals.completed, 0);
+  assert.deepEqual(stats.planning.progress, []);
+  assert.equal((await call(user, 'GET', '/planner')).json().entries.length, 3);
+});
+
+test('a subject vetoes project and task opt-ins, standalone reviews and linked library tasks without changing saved preferences', async () => {
+  const date = dayKey(now);
+  let layout = framedLayout(date);
+  const project = layout.projects[0];
+  layout.columns[0].subject = '娱乐';
+  const legacy = await task('旧任务');
+  layout.links.push({ taskId: legacy.id, project: project.id });
+  layout.projects.push({
+    ...project,
+    id: 'side',
+    title: '电影',
+    subject: '娱乐',
+    taskType: '观影',
+  });
+  layout.tables.push({
+    id: 'sheet',
+    project: 'side',
+    title: '电影表',
+    kind: 'standalone',
+    note: '',
+  });
+  const a = { ...newEntry('游戏', date, 'col-0'), wheel: true };
+  const optOut = { ...newEntry('单独关闭', date, 'col-0'), wheel: false };
+  const b = { ...newEntry('电影', date, 'sheet'), project: 'side', table: 'sheet' };
+  const child = {
+    ...newEntry('复习', date, 'sheet'),
+    project: 'side',
+    table: 'sheet',
+    source: b.id,
+    wheel: true,
+  };
+  const write = async (revision: number, put: Book['entries'] = []) => {
+    const r = await call(user, 'PATCH', '/planner', {
+      revision,
+      patch: { layout, put, remove: [] },
+    });
+    assert.equal(r.statusCode, 200, r.body);
+    layout = r.json().patch.layout;
+  };
+  const today = async () => (await call(user, 'GET', '/today')).json();
+  await write(0, [a, optOut, b, child]);
+  assert.equal(isWork(layout, b), true);
+  assert.deepEqual((await today()).items, []);
+  assert.equal((await draw()).statusCode, 409);
+  layout = setSubjectWheel(layout, '娱乐', true);
+  await write(1);
+  await select(legacy.id);
+  assert.equal((await today()).items.length, 4);
+  layout = setSubjectWheel(layout, '娱乐', false);
+  await write(2);
+  assert.equal((await draw()).statusCode, 409);
+  assert.equal(
+    (await call(user, 'PUT', '/today/selection', { taskId: legacy.id, selected: true })).statusCode,
+    409,
+  );
+  assert.equal(
+    (
+      await call(user, 'PUT', '/today/selection/batch', {
+        date,
+        changes: [{ taskId: legacy.id, selected: true }],
+      })
+    ).statusCode,
+    409,
+  );
+  assert.deepEqual((await today()).items, []);
+  assert.equal(layout.projects[0].wheel, true);
+  layout = setSubjectWheel(layout, '娱乐', true);
+  await write(3);
+  assert.deepEqual(
+    (await today()).items.map((e: { planId: string }) => e.planId).sort(),
+    [a.id, b.id, child.id].sort(),
+  );
+  layout = setSubjectWheel(layout, '娱乐', false);
+  await write(4, [{ ...a, status: 'done' }]);
+  now = nextDayStart(date);
+  const stats = (await call(user, 'GET', '/stats?year=2026')).json();
+  assert.equal(stats.totals.completed, 1);
+  assert.equal(stats.planning.progress.length, 4);
 });

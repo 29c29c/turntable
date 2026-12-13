@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import staticFiles from '@fastify/static';
 import { resolve } from 'node:path';
 import { buildApp } from '../../server/app.js';
+import { emptyLayout, newEntry } from '../../server/planning';
 import { fixturePassword, makeTestDb, seedUser } from '../helpers.js';
 
 test.use({ timezoneId: 'America/Los_Angeles', reducedMotion: 'reduce' });
@@ -137,6 +138,22 @@ test('open planner marks elapsed dates and months at Beijing 04:00 across years'
   const db = makeTestDb();
   let now = new Date('2027-01-01T03:59:58+08:00');
   const user = await seedUser(db, 'calendar_' + info.project.name + '_' + Date.now());
+  const layout = emptyLayout();
+  layout.projects.push({ id: 'p', title: '阅读', category: '学习', color: '#537fc3', wheel: true });
+  layout.blocks.push({
+    id: 'box',
+    project: 'p',
+    columns: ['col-0', 'col-1'],
+    start: '2026-12-31',
+    end: '2027-01-01',
+  });
+  await db.planner.create({ data: { userId: user.id, layout } });
+  await db.planEntry.createMany({
+    data: ['2026-12-31', '2027-01-01'].map((date, i) => {
+      const content = { ...newEntry('新闻', date, 'col-' + i), block: 'box', project: 'p' };
+      return { userId: user.id, id: content.id, date, content };
+    }),
+  });
   const origin = 'http://127.0.0.1:3001';
   const { app } = await buildApp({ db, now: () => now, origin, rateLimits: false });
   await app.register(staticFiles, { root: resolve('dist/client') });
@@ -156,12 +173,15 @@ test('open planner marks elapsed dates and months at Beijing 04:00 across years'
     await expect(row('2026-12-30').locator('.date-cell')).toHaveCSS('background-color', green);
     await expect(dec.locator('.month-cell')).not.toHaveClass(/elapsed/);
     await expect(jan.locator('.elapsed')).toHaveCount(0);
+    await page.getByRole('switch', { name: '隐藏今日空列' }).click();
+    await expect(page.locator('.col-title')).toHaveText(['任务 1']);
     now = new Date('2027-01-01T04:00:00+08:00');
     await Promise.all([
       page.waitForResponse((response) => response.url().endsWith('/api/today')),
       page.clock.runFor(2100),
     ]);
     await expect(jan.locator('.date-cell')).toHaveAttribute('aria-current', 'date');
+    await expect(page.locator('.col-title')).toHaveText(['任务 2']);
     await expect(dec.locator('.date-cell')).toHaveCSS('background-color', green);
     await expect(dec.locator('.date-cell svg')).toHaveCount(1);
     await expect(dec.locator('.month-cell')).toHaveCSS('background-color', green);

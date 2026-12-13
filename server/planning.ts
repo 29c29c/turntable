@@ -62,6 +62,10 @@ const upcoming = z.object({
 export type ProjectBlock = z.infer<typeof block>;
 export type Upcoming = z.infer<typeof upcoming>;
 export const layoutSchema = z.object({
+  subjectSettings: z
+    .array(z.object({ subject: name, wheel: z.boolean() }))
+    .max(2500)
+    .default([]),
   blocks: z.array(block).max(5000).default([]),
   upcoming: z.array(upcoming).max(2500).default([]),
   tables: z.array(table).max(2000).default([]),
@@ -107,6 +111,7 @@ export type Entry = z.infer<typeof entrySchema>;
 export type Patch = z.infer<typeof patchSchema>;
 export type Book = { revision: number; layout: Layout; entries: Entry[] };
 export const emptyLayout = (): Layout => ({
+  subjectSettings: [],
   columns: ['任务 1', '任务 2', '任务 3', '任务 4', '任务 5'].map((title, i) => ({
     id: 'col-' + i,
     title,
@@ -137,7 +142,17 @@ export function isArchived(layout: Layout, e: Entry) {
     (!!e.block && layout.blocks.some((b) => b.id === e.block && b.archivedOn))
   );
 }
+// Only the annual task columns need a frame. Review tables and generated
+// rounds are scheduled independently, even if a former frame was archived.
+export function isDraft(layout: Layout, e: Entry) {
+  return (
+    !e.block && !e.source && layout.columns.some((c) => c.id === e.column && c.type === 'task')
+  );
+}
 export function isWork(layout: Layout, e: Entry) {
+  return !isDraft(layout, e) && isEditableTask(layout, e);
+}
+export function isEditableTask(layout: Layout, e: Entry) {
   const col = layout.columns.find((c) => c.id === e.column);
   return col ? !isArchived(layout, e) && isTask(col) : !!e.source || !!e.table;
 }
@@ -197,7 +212,7 @@ export function projectOf(layout: Layout, e: Entry): Project {
   );
   const p = layout.projects.find((p) => p.id === e.project);
   if (p) return { ...p, title: projectTitle(layout, p) };
-  // Legacy review tables use default-<column>. Plain cells are individual tasks.
+  // Legacy review tables use default-<column>. Drafts keep their own identity.
   const legacy = e.project?.startsWith('default-') || e.rounds;
   return {
     id: legacy ? 'default-' + (c?.id ?? e.column) : e.id,
@@ -207,8 +222,35 @@ export function projectOf(layout: Layout, e: Entry): Project {
     wheel: true,
   };
 }
+// A subject is shared by name across column groups and review-only projects.
+export function subjectWheel(layout: Layout, subject?: string) {
+  return layout.subjectSettings?.find((s) => s.subject === subject)?.wheel ?? subject !== '娱乐';
+}
+export function setSubjectWheel(layout: Layout, subject: string, wheel: boolean): Layout {
+  return {
+    ...layout,
+    subjectSettings: [
+      ...layout.subjectSettings.filter((s) => s.subject !== subject),
+      { subject, wheel },
+    ],
+  };
+}
+export function projectWheelAllowed(layout: Layout, project?: string) {
+  const p = layout.projects.find((p) => p.id === project);
+  const subject = p
+    ? projectPath(layout, p).subject
+    : layout.columns.find((c) => 'default-' + c.id === project)?.subject;
+  return subjectWheel(layout, subject);
+}
+export function blockedTaskIds(layout: Layout) {
+  return layout.links.filter((l) => !projectWheelAllowed(layout, l.project)).map((l) => l.taskId);
+}
 export function inWheel(layout: Layout, e: Entry) {
-  return e.wheel ?? projectOf(layout, e).wheel;
+  return (
+    isWork(layout, e) &&
+    projectWheelAllowed(layout, e.project) &&
+    (e.wheel ?? projectOf(layout, e).wheel)
+  );
 }
 export function changeDate(e: Entry, date: string): Entry {
   return {

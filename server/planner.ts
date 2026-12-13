@@ -9,6 +9,7 @@ import { AppError } from './errors.js';
 import { dayKey } from './day.js';
 import {
   applyPatch,
+  blockedTaskIds,
   columnLabel,
   isArchived,
   emptyLayout,
@@ -64,6 +65,14 @@ export async function syncDay(
   day: { id: string; date: string },
   layout: Layout,
 ) {
+  // Manual library selections can also be linked to a muted project.
+  // Do not interrupt an active timer or change completed records.
+  const blocked = blockedTaskIds(layout);
+  if (blocked.length)
+    await tx.dailyItem.updateMany({
+      where: { dayId: day.id, taskId: { in: blocked }, status: 'PENDING', selected: true },
+      data: { selected: false },
+    });
   const entries = await entriesFor(tx, userId, day.date);
   const pending = entries.filter((e) => e.status === 'todo' && isWork(layout, e));
   const existing = await tx.dailyItem.findMany({ where: { dayId: day.id, planId: { not: null } } });
@@ -99,6 +108,7 @@ export async function syncDay(
     }
   }
   if (additions.length) await tx.dailyItem.createMany({ data: additions });
+  return blocked;
 }
 async function store(tx: Tx, userId: string, patch: Patch, layout: Layout) {
   const ids = [...patch.remove, ...patch.put.map((e) => e.id)];

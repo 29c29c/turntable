@@ -338,9 +338,6 @@
 .plan-foot > span:last-child {
   margin-left: auto;
 }
-.move-grip:hover {
-  background: #327cf680;
-}
 @media (max-width: 760px) {
   .reviews {
     display: flex;

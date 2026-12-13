@@ -6,9 +6,11 @@ import {
   columnLabel,
   distance,
   schedule,
-  isWork,
+  isEditableTask,
   projectOf,
   projectTitle,
+  projectWheelAllowed,
+  subjectWheel,
   type Book,
   type ProjectBlock,
   type Entry,
@@ -72,7 +74,7 @@ export function SchedulePanel({
   'layout' | 'save' | 'notify' | 'selected'
 >) {
   const eligible = selected.filter(
-    (e) => e.status === 'todo' && !e.locked && e.id !== active && isWork(layout, e),
+    (e) => e.status === 'todo' && !e.locked && e.id !== active && isEditableTask(layout, e),
   );
   const groups = new Set(
     eligible.map((e) =>
@@ -424,6 +426,9 @@ export function Structure({
     [wheel, setWheel] = useState(true),
     [color, setColor] = useState(colors[layout.projects.length % colors.length]),
     [edit, setEdit] = useState('');
+  const wheelAllowed = edit
+    ? projectWheelAllowed(layout, edit)
+    : subjectWheel(layout, layout.columns.find((c) => c.id === range.columns[0])?.subject);
   const manageable = layout.columns.filter((c) => !c.archivedOn && c.type !== 'review');
   function update(columns: Column[]) {
     save({ put: [], remove: [], layout: { ...layout, columns } });
@@ -672,10 +677,11 @@ export function Structure({
               <label className="inline">
                 <input
                   type="checkbox"
-                  checked={wheel}
+                  checked={wheelAllowed && wheel}
+                  disabled={!wheelAllowed}
                   onChange={(e) => setWheel(e.target.checked)}
                 />
-                自动加入转盘
+                {wheelAllowed ? '自动加入转盘' : '科目已关闭转盘'}
               </label>
               {!edit && <small>将用当前选区创建独立项目框。复习需另行安排。</small>}
             </>

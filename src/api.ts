@@ -31,6 +31,7 @@ export interface Item {
   runningDeadline: string | null;
 }
 export interface Today {
+  blockedTaskIds: string[];
   plannerRevision: number;
   date: string;
   serverTime: string;

@@ -1,10 +1,10 @@
 import type { Book, Entry } from '../../server/planning';
-import { isWork } from '../../server/planning';
+import { isEditableTask } from '../../server/planning';
 import type { Save } from './Tools';
 
 export type Mark = 'done' | 'skip' | 'white' | 'clear';
 export function mark(book: Book, items: Entry[], color: Mark, save: Save) {
-  const work = items.filter((e) => isWork(book.layout, e) && e.date);
+  const work = items.filter((e) => isEditableTask(book.layout, e) && e.date);
   if (!work.length) return;
   const reset =
     color === 'clear' || work.every((e) => (color === 'white' ? e.white : e.status === color));

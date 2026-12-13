@@ -1,5 +1,7 @@
 import {
+  addDays,
   columnLabel,
+  newEntry,
   isArchived,
   projectOf,
   type Book,
@@ -10,6 +12,62 @@ import {
   type Entry,
 } from '../../server/planning';
 import { taskColumn } from './Columns';
+import { entryIndex } from './sheet';
+
+// Pasting values behaves like editing the visible task. Keep its identity,
+// marks and review schedule, and replace any other tasks stacked in that cell.
+export function pasteValues(
+  book: Book,
+  start: string,
+  columns: Column[],
+  at: number,
+  table: string[][],
+): Patch | undefined {
+  const { layout, entries } = book;
+  const targets = columns.slice(at);
+  const archived = new Set(layout.blocks.filter((b) => b.archivedOn).map((b) => b.id));
+  const visible = entries.filter((e) => !e.source && (!e.block || !archived.has(e.block)));
+  const index = entryIndex(visible);
+  const added: Column[] = [];
+  const put: Entry[] = [];
+  const remove = new Set<string>();
+  const stages = new Map<string, string>();
+  table.forEach((row, i) => {
+    const date = addDays(start, i);
+    row.forEach((value, j) => {
+      const title = value.trim();
+      if (!title) return;
+      while (j >= targets.length + added.length)
+        added.push(taskColumn('任务 ' + (columns.length + added.length + 1)));
+      const column = targets[j] ?? added[j - targets.length];
+      const [first, ...rest] =
+        column.type === 'stage'
+          ? visible.filter(
+              (e) => e.column === column.id && e.date <= date && date <= (e.end ?? e.date),
+            )
+          : (index.get(date + ':' + column.id) ?? []);
+      if (first?.end) {
+        if (stages.has(first.id)) {
+          if (stages.get(first.id) !== title) throw Error('同一阶段只能有一个名称，请分段粘贴');
+          return;
+        }
+        stages.set(first.id, title);
+      }
+      if (!first) put.push(newEntry(title, date, column.id));
+      else if (first.title !== title) put.push({ ...first, title });
+      for (const e of rest) remove.add(e.id);
+    });
+  });
+  if (!put.length && !remove.size) return;
+  if (remove.size) {
+    for (const e of entries) if (e.source && remove.has(e.source)) remove.add(e.id);
+  }
+  return {
+    put,
+    remove: [...remove],
+    layout: added.length ? { ...layout, columns: [...layout.columns, ...added] } : undefined,
+  };
+}
 
 export function reviewId(book: Book, e: Entry) {
   return e.table ?? (e.rounds ? 'legacy-' + projectOf(book.layout, e).id : undefined);

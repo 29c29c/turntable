@@ -33,8 +33,10 @@ export default function TaskSelection({
     [today.items],
   );
   const visible = useMemo(() => tasks.filter((task) => !task.archived), [tasks]);
+  const excluded = new Set(today.blockedTaskIds);
   const editable = visible.filter(
-    (task) => !items.has(task.id) || items.get(task.id)!.status === 'PENDING',
+    (task) =>
+      !excluded.has(task.id) && (!items.has(task.id) || items.get(task.id)!.status === 'PENDING'),
   );
   const selectedCount = editable.filter((task) => draft.has(task.id)).length;
   const allSelected = editable.length > 0 && selectedCount === editable.length;
@@ -96,7 +98,9 @@ export default function TaskSelection({
           {
             visible.filter((task) => {
               const item = items.get(task.id);
-              return item && item.status !== 'PENDING' ? true : draft.has(task.id);
+              return item && item.status !== 'PENDING'
+                ? true
+                : !excluded.has(task.id) && draft.has(task.id);
             }).length
           }{' '}
           项
@@ -105,17 +109,19 @@ export default function TaskSelection({
       <div className="selection-list">
         {visible.map((task) => {
           const item = items.get(task.id),
-            locked = !!item && item.status !== 'PENDING';
+            locked = !!item && item.status !== 'PENDING',
+            muted = excluded.has(task.id);
           return (
-            <label key={task.id} className={locked ? 'selection-disabled' : ''}>
+            <label key={task.id} className={locked || muted ? 'selection-disabled' : ''}>
               <input
                 type="checkbox"
-                checked={locked || draft.has(task.id)}
-                disabled={locked || blocked}
+                checked={locked || (!muted && draft.has(task.id))}
+                disabled={locked || muted || blocked}
                 onChange={(e) => toggle(task.id, e.target.checked)}
               />
               <span className="task-color" style={{ background: task.color }} />
               <span>{task.title}</span>
+              {!locked && muted && <small>科目已关闭转盘</small>}
               {locked && <small>{item.status === 'COMPLETED' ? '已完成' : '已抽中'}</small>}
             </label>
           );

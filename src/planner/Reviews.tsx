@@ -104,7 +104,7 @@ export function ReviewPanel({
   const [newId] = useState(() => crypto.randomUUID());
   const [leaf, setLeaf] = useState(usable[0]?.title.slice(0, 100) ?? '');
   const unframed =
-    !frame && usable.length > 0 && usable.every((e) => !e.block && !e.project && !e.rounds);
+    !frame && usable.length > 0 && usable.every((e) => !e.block && !e.table && !e.rounds);
   const firstColumn = layout.columns.find((c) => c.id === usable[0]?.column);
   const project = unframed
     ? { id: newId, title: leaf, color: '#537fc3', wheel: true, category: '学习' }

@@ -25,11 +25,18 @@ import {
   X,
   Search,
   Clock3,
+  CircleOff,
+  PencilLine,
 } from 'lucide-react';
 import {
   addDays,
   distance,
   isWork,
+  isEditableTask,
+  isDraft,
+  subjectWheel,
+  setSubjectWheel,
+  projectWheelAllowed,
   annualView,
   columnLabel,
   newEntry,
@@ -55,14 +62,15 @@ import {
 import { NextRow, DraftPanel, BlockForm, ArchivedBlocks, updateDraft, type Draft } from './Blocks';
 import { type Today } from '../api';
 import { entryIndex, parseTable, quote, exportSheet, fillValue, inferStep } from './sheet';
-import { deleteColumn, removeReviews } from './changes';
+import { deleteColumn, pasteValues, removeReviews } from './changes';
 import { useHeaderDrag } from './useHeaderDrag';
 import { useBook } from './useBook';
 import { FillPanel, SchedulePanel, Structure } from './Tools';
 import { Reviews, TodayList, ReviewPanel } from './Reviews';
-import { ArchivePanel, ColumnForm, revealColumn, taskColumn } from './Columns';
+import { ArchivePanel, SubjectWheelField, ColumnForm, revealColumn, taskColumn } from './Columns';
 import { mark, Palette } from './Marks';
 type Props = {
+  userId: string;
   today: Today;
 
   notify: (s: string) => void;
@@ -70,6 +78,17 @@ type Props = {
   navigate: (p: 'planner' | 'today' | 'review') => void;
 };
 type Point = { date: string; col: number };
+function visibleColumns(columns: Column[]) {
+  let folded = false;
+  return columns.filter((c) => {
+    if (c.type === 'review') return true;
+    if (c.type === 'stage') {
+      folded = !!c.collapsed && !c.hidden;
+      return !c.hidden;
+    }
+    return !folded && !c.hidden;
+  });
+}
 const height = 42;
 const panelTitles = {
   frame: '框成项目',
@@ -81,6 +100,7 @@ const panelTitles = {
   insert: '插入',
   newColumn: '新建列',
   editColumn: '列设置',
+  subject: '科目设置',
   archive: '已归档',
   columns: '管理列',
   project: '项目管理',
@@ -152,6 +172,7 @@ export default memo(function Planner(props: Props) {
   );
 });
 function Grid({
+  userId,
   today,
   book,
   save,
@@ -206,6 +227,8 @@ function Grid({
     [query, setQuery] = useState(''),
     [picked, setPicked] = useState<string[]>([]);
 
+  const [subjectName, setSubjectName] = useState('');
+  const [draftOnly, setDraftOnly] = useState(false);
   const [columnId, setColumnId] = useState<string>();
   const targetColumn = layout.columns.find((c) => c.id === columnId);
   const nextColumn = useRef<string | undefined>(undefined);
@@ -219,6 +242,7 @@ function Grid({
     drag = useRef<'' | 'select' | 'fill' | 'move' | 'resize'>(''),
     dragOrigin = useRef<Point>(a),
     dragEnd = useRef<Point>(a);
+  const gripStart = useRef<{ x: number; y: number; scrollLeft: number } | undefined>(undefined);
   const [target, setTarget] = useState<Point>();
   const [scroll, setScroll] = useState(0),
     [size, setSize] = useState(900);
@@ -226,17 +250,26 @@ function Grid({
     | { text: string; entries: Entry[]; point: Point; cols: Column[]; whole?: ProjectBlock }
     | undefined
   >(undefined);
-  const cols = useMemo(() => {
-    let folded = false;
-    return annual.columns.filter((c) => {
-      if (c.type === 'review') return true;
-      if (c.type === 'stage') {
-        folded = !!c.collapsed && !c.hidden;
-        return !c.hidden;
-      }
-      return !folded && !c.hidden;
-    });
-  }, [annual]);
+  const filterKey = 'annual-hide-empty-' + userId;
+  const [hideEmpty, setHideEmpty] = useState(() => sessionStorage.getItem(filterKey) === '1');
+  function filterToday(enabled: boolean) {
+    sessionStorage.setItem(filterKey, enabled ? '1' : '0');
+    setHideEmpty(enabled);
+  }
+  const unfiltered = useMemo(() => visibleColumns(annual.columns), [annual]);
+  function todayColumns() {
+    const scheduled = new Set<string>();
+    for (const e of entries) {
+      if (e.date <= now && now <= (e.end ?? e.date) && !isDraft(layout, e)) scheduled.add(e.column);
+    }
+    return unfiltered.filter((c) =>
+      c.type === 'review' ? annual.links.has(now + ':' + c.id) : scheduled.has(c.id),
+    );
+  }
+  const cols = useMemo(
+    () => (hideEmpty ? todayColumns() : unfiltered),
+    [hideEmpty, unfiltered, annual, entries, layout, now],
+  );
   const groups = useMemo(() => {
     const result: { label: string; width: number; first: Column }[] = [];
     for (const c of cols) {
@@ -252,7 +285,9 @@ function Grid({
     right = Math.min(Math.max(a.col, b.col), cols.length - 1);
   const start = a.date < b.date ? a.date : b.date,
     end = a.date > b.date ? a.date : b.date;
-  const frame = layout.blocks.find((b) => b.id === frameId && !b.archivedOn);
+  const frame = layout.blocks.find(
+    (b) => b.id === frameId && !b.archivedOn && cols.some((c) => b.columns.includes(c.id)),
+  );
   const frameProject = layout.projects.find((p) => p.id === frame?.project);
   const column = cols[left] ?? layout.columns[0];
   const range = {
@@ -263,7 +298,8 @@ function Grid({
       .filter((c) => c.type !== 'review')
       .map((c) => c.id),
   };
-  const atStart = blockAt(ranges, column.id, start);
+  const selectionWidth = cols.slice(left, right + 1).reduce((sum, c) => sum + c.width, 0);
+  const atStart = range.columns.length ? blockAt(ranges, column.id, start) : undefined;
   const selectedBox =
     frame ??
     (atStart && atStart.end >= end && range.columns.every((id) => atStart.columns.includes(id))
@@ -291,6 +327,7 @@ function Grid({
         : chosen.has(e.column) && e.date <= end && (e.end ?? e.date) >= start,
     );
   }, [entries, cols, left, right, start, end, frame]);
+  const draftCount = selected.filter((e) => isDraft(layout, e)).length;
   const pending = entries.filter(
     (e) => e.date && e.date < now && e.status === 'todo' && isWork(layout, e),
   );
@@ -339,6 +376,23 @@ function Grid({
     setB(p);
     setBacklog(false);
     setSingle(undefined);
+  }
+  function toggleToday() {
+    // Keep the current cell by column ID when neighbouring columns disappear.
+    const next = hideEmpty ? unfiltered : todayColumns();
+    const col = next.findIndex((c) => c.id === cols[b.col]?.id);
+    filterToday(!hideEmpty);
+    setPanel(undefined);
+    select({
+      date: b.date,
+      col:
+        col < 0
+          ? Math.max(
+              0,
+              next.findIndex((c) => c.type !== 'review'),
+            )
+          : col,
+    });
   }
   function show(p: Panel) {
     setPanel(panel === p ? undefined : p);
@@ -440,7 +494,9 @@ function Grid({
   function unlink(f: ProjectBlock) {
     if (f.table || selected.some((e) => e.table)) {
       if (
-        !confirm('解除项目框将保留任务及已有复习。若要撤回复习，请先在项目框设置中取消。继续解除？')
+        !confirm(
+          '解除后，框内任务回到待安排草稿，已有复习和计时记录保留。若要撤回复习，请先在项目框设置中取消。继续解除？',
+        )
       )
         return;
     }
@@ -474,6 +530,7 @@ function Grid({
     setBacklog(false);
     setSingle(undefined);
     void save(patch);
+    return true;
   }
   function editColumn(c?: Column, insert = false) {
     setColumnId(c?.id);
@@ -523,9 +580,15 @@ function Grid({
     setFrameId(undefined);
     commit(patch);
   }
-  function saveColumns(columns: Column[], focusId?: string) {
+  function saveColumns(
+    columns: Column[],
+    focusId?: string,
+    setting?: Book['layout']['subjectSettings'][number],
+  ) {
+    if (hideEmpty && focusId && !cols.some((c) => c.id === focusId)) filterToday(false);
     nextColumn.current = focusId;
-    commit({ put: [], remove: [], layout: { ...layout, columns } });
+    const next = setting ? setSubjectWheel(layout, setting.subject, setting.wheel) : layout;
+    commit({ put: [], remove: [], layout: { ...next, columns } });
   }
   useLayoutEffect(() => {
     if (!nextColumn.current) return;
@@ -540,7 +603,7 @@ function Grid({
   function archiveColumn(c: Column) {
     const tasks = entries.filter((e) => e.column === c.id);
     if (tasks.some((e) => e.id === active)) return notify('请先完成当前计时或返回转盘');
-    const remaining = tasks.filter((e) => e.status === 'todo').length;
+    const remaining = tasks.filter((e) => e.status === 'todo' && isWork(layout, e)).length;
     if (
       remaining &&
       !confirm(
@@ -610,6 +673,7 @@ function Grid({
     commit({ put: [], remove: [...ids, ...rounds.map((e) => e.id)] });
   }
   function begin(p: Point, text?: string, entry?: Entry) {
+    if (!cols[p.col]) return;
     if (cols[p.col]?.type === 'review') return notify('请在周期复习中添加独立条目');
     const cell = index.get(p.date + ':' + cols[p.col]?.id) ?? [];
     const item = entry ?? cell[0];
@@ -642,17 +706,43 @@ function Grid({
         .join('\t'),
     ).join('\n');
   }
-  function move(items: Entry[], origin: Point, to: Point, source = cols, whole?: ProjectBlock) {
+  // Use the same writable columns for the drop preview and the actual move.
+  const writableCols = cols.filter((c) => c.type !== 'review');
+  function shiftedSelection(origin: Point, to: Point) {
+    const shift = writableCols.indexOf(cols[to.col]) - writableCols.indexOf(cols[origin.col]);
+    const first = writableCols.indexOf(cols[left]) + shift;
+    const last = writableCols.indexOf(cols[right]) + shift;
+    if (cols[to.col]?.type === 'review' || first < 0 || last >= writableCols.length) return;
+    const delta = distance(origin.date, to.date);
+    return {
+      start: addDays(start, delta),
+      end: addDays(end, delta),
+      left: cols.indexOf(writableCols[first]),
+      right: cols.indexOf(writableCols[last]),
+    };
+  }
+  const dropRange =
+    drag.current === 'move' && target ? shiftedSelection(dragOrigin.current, target) : undefined;
+  function move(
+    items: Entry[],
+    origin: Point,
+    to: Point,
+    source = cols,
+    whole?: ProjectBlock,
+    dragging = false,
+  ) {
     if (items.some((e) => e.locked || e.id === active))
       return notify('选区包含已锁定或正在计时的任务');
     const delta = distance(origin.date, to.date);
     if (cols[to.col]?.type === 'review') return notify('请移到可编辑的任务列');
-    const writable = cols.filter((c) => c.type !== 'review');
+    const writable = writableCols;
     const from = source.filter((c) => c.type !== 'review');
     const offset = writable.indexOf(cols[to.col]) - from.indexOf(source[origin.col]);
+    if (!delta && !offset) return;
+    const dest = dragging ? shiftedSelection(origin, to) : undefined;
+    if (dragging && !dest) return notify('目标超出可见列');
     if (whole) {
       if (!layout.blocks.includes(whole)) return notify('项目框已变化，请重新选择');
-      if (!delta && !offset) return;
       const destinations = new Map<string, string>();
       for (const id of whole.columns) {
         const at = from.findIndex((c) => c.id === id);
@@ -703,9 +793,13 @@ function Grid({
       !confirm('目标位置已有内容，是否追加？')
     )
       return;
-    put(result);
+    if (commit({ put: result, remove: [] }) && dest) {
+      select({ date: dest.start, col: dest.left });
+      setB({ date: dest.end, col: dest.right });
+    }
   }
   function paste(text: string) {
+    if (!cols[left]) return;
     if (cut.current?.text === text) {
       const c = cut.current;
       cut.current = undefined;
@@ -714,36 +808,23 @@ function Grid({
     }
     const table = parseTable(text);
     if (column.type === 'review') return notify('请从普通任务列开始粘贴');
-    const writable = cols.filter((c) => c.type !== 'review');
-    const startIndex = writable.indexOf(column);
-    const more: Column[] = [],
-      items: Entry[] = [];
-    let conflict = false;
     if (table.length > 25000 || table.some((r) => r.length > 250)) return notify('请分段粘贴');
-    table.forEach((r, i) =>
-      r.forEach((title, j) => {
-        if (!title.trim()) return;
-        const date = addDays(start, i);
-        while (startIndex + j >= writable.length + more.length)
-          more.push({
-            id: crypto.randomUUID(),
-            type: 'task',
-            width: 134,
-            title: '任务 ' + (writable.length + more.length + 1),
-            hidden: false,
-          });
-        const c = writable[startIndex + j] ?? more[startIndex + j - writable.length];
-        const old = index.get(date + ':' + c.id);
-        if (old?.length) conflict = true;
-        items.push(newEntry(title, date, c.id));
-      }),
-    );
-    if (!items.length) return;
-    if (conflict && !confirm('部分位置已有内容。是否保留原项并追加粘贴的任务？')) return;
-    commit({
-      put: items,
-      remove: [],
-      layout: more.length ? { ...layout, columns: [...layout.columns, ...more] } : undefined,
+    setPanel(undefined);
+    setBacklog(false);
+    setSingle(undefined);
+    // Resolve existing tasks after any earlier edit/paste has finished saving.
+    void save((current) => {
+      const available =
+        current.layout === layout
+          ? writableCols
+          : visibleColumns(annualView(current.layout, current.entries).columns).filter(
+              (c) => c.type !== 'review' && (!hideEmpty || writableCols.some((w) => w.id === c.id)),
+            );
+      const at = available.findIndex((c) => c.id === column.id);
+      if (at < 0) throw Error('目标列已变化，请重新选择');
+      if (hideEmpty && table.some((row) => row.length > available.length - at))
+        throw Error('粘贴范围超出可见列，请先关闭「隐藏今日空列」');
+      return pasteValues(current, start, available, at, table);
     });
   }
   function autoFill() {
@@ -802,6 +883,7 @@ function Grid({
   useEffect(() => {
     function release() {
       const kind = drag.current;
+      gripStart.current = undefined;
       drag.current = '';
       setTarget(undefined);
       if (kind === 'resize') {
@@ -809,32 +891,55 @@ function Grid({
         resizeFrame(dragEnd.current);
       }
       if (kind === 'fill') fill(dragEnd.current.date);
-      if (kind === 'move') move(selected, dragOrigin.current, dragEnd.current, cols, wholeFrame);
+      if (kind === 'move')
+        move(selected, dragOrigin.current, dragEnd.current, cols, wholeFrame, true);
     }
-    function touchMove(ev: PointerEvent) {
-      if (ev.pointerType === 'mouse' || !drag.current || !ev.isPrimary) return;
-      // Touch drags keep the initial element as their target, even over other rows.
+    function pointerMove(ev: PointerEvent) {
+      const grip = gripStart.current;
+      if ((!grip && ev.pointerType === 'mouse') || !drag.current || !ev.isPrimary) return;
+      // A grip starts on a row boundary. Hit-test just inside its bottom edge.
       const cell = document
-        .elementFromPoint(ev.clientX, ev.clientY)
+        .elementFromPoint(ev.clientX, ev.clientY - (grip ? (4 * zoom) / 100 : 0))
         ?.closest<HTMLElement>('.sheet-cell');
       if (!cell?.dataset.date) return;
       const point = { date: cell.dataset.date, col: Number(cell.dataset.col) };
+      if (grip) {
+        // The midpoint can lie exactly between two columns. Translate the
+        // left cell's centre instead so vertical drags never jump sideways.
+        let x =
+          cols[left].width / 2 +
+          ((ev.clientX - grip.x) * 100) / zoom +
+          (grid.current?.scrollLeft ?? 0) -
+          grip.scrollLeft;
+        point.col = left;
+        while (x < 0 && point.col > 0) {
+          point.col--;
+          x += cols[point.col].width;
+        }
+        while (point.col < cols.length - 1 && x >= cols[point.col].width) {
+          x -= cols[point.col].width;
+          point.col++;
+        }
+        if (Math.abs(ev.clientY - grip.y) < 5) point.date = end;
+        if (point.date === dragEnd.current.date && point.col === dragEnd.current.col) return;
+      }
       dragEnd.current = point;
       setTarget(point);
-      visible(point);
+      visible(grip ? { ...point, col: Number(cell.dataset.col) } : point);
     }
     function cancel() {
+      gripStart.current = undefined;
       drag.current = '';
       setTarget(undefined);
       setResizing(false);
     }
-    window.addEventListener('pointermove', touchMove);
+    window.addEventListener('pointermove', pointerMove);
     window.addEventListener('pointerup', release);
     window.addEventListener('mouseup', release);
     window.addEventListener('pointercancel', cancel);
     window.addEventListener('blur', cancel);
     return () => {
-      window.removeEventListener('pointermove', touchMove);
+      window.removeEventListener('pointermove', pointerMove);
       window.removeEventListener('pointerup', release);
       window.removeEventListener('mouseup', release);
       window.removeEventListener('pointercancel', cancel);
@@ -859,6 +964,7 @@ function Grid({
       return;
     }
     if (command) return;
+    if (!writableCols.length) return;
     if (key === 'Enter' && e.shiftKey && edit) return;
     if (edit && !['Enter', 'Tab'].includes(key)) return;
     if (key === 'Delete' || key === 'Backspace') {
@@ -944,26 +1050,38 @@ function Grid({
     go(new Date(Date.UTC(y, month - 1 + d, 1)).toISOString().slice(0, 10));
   }
   function openEntry(e: Entry) {
-    const col = cols.findIndex((c) => c.id === e.column);
+    let col = cols.findIndex((c) => c.id === e.column);
     if (archives.has(e.column)) {
       setColumnId(e.column);
       setPanel('archive');
       return;
     }
     if (e.source || e.column === e.table) return openReview(e.table ?? '', e.date);
+    if (col < 0 && hideEmpty) {
+      col = unfiltered.findIndex((c) => c.id === e.column);
+      if (col >= 0) filterToday(false);
+    }
     if (col < 0) return notify('请先在管理列中显示该列或展开分类');
     go(e.date, col);
     setPanel('detail');
   }
   function taskDetail(e: Entry) {
-    const task = isWork(layout, e);
+    const task = isEditableTask(layout, e);
+    const draft = isDraft(layout, e);
+    const allowed = projectWheelAllowed(layout, e.project);
     const parent = entries.find((k) => k.id === e.source);
     return (
       <div key={e.id} className="entry-info">
         <strong>{e.title}</strong>
         <small>
-          {e.date}　{e.project && projectOf(layout, e).title + '　'}
-          {e.status === 'done' ? '已完成' : e.status === 'skip' ? '跳过' : '待办'}
+          {e.date}　{!draft && e.project && projectOf(layout, e).title + '　'}
+          {draft
+            ? '待安排 · 框成项目后进入清单和统计'
+            : e.status === 'done'
+              ? '已完成'
+              : e.status === 'skip'
+                ? '跳过'
+                : '待办'}
         </small>
         {!!e.delays && (
           <small>
@@ -1039,14 +1157,17 @@ function Grid({
         </div>
         {task && (
           <>
-            <label className="inline">
-              <input
-                type="checkbox"
-                checked={inWheel(layout, e)}
-                onChange={(ev) => put([{ ...e, wheel: ev.target.checked }])}
-              />
-              参与转盘
-            </label>
+            {!draft && (
+              <label className="inline">
+                <input
+                  type="checkbox"
+                  disabled={!allowed}
+                  checked={inWheel(layout, e)}
+                  onChange={(ev) => put([{ ...e, wheel: ev.target.checked }])}
+                />
+                {allowed ? '参与转盘' : '科目已关闭转盘'}
+              </label>
+            )}
             <details>
               <summary>{e.note ? '查看或编辑备注' : '添加备注或错题'}</summary>
               <form
@@ -1118,13 +1239,19 @@ function Grid({
             <Redo2 />
           </button>
           <button
+            disabled={!writableCols.length}
             aria-pressed={panel === 'frame'}
             onClick={() => (panel === 'frame' ? setPanel(undefined) : editFrame(selectedBox))}
           >
             {selectedBox ? '项目框设置' : '框成项目'}
           </button>
           {(['fill', 'move', 'review', 'insert'] as const).map((p) => (
-            <button key={p} aria-pressed={panel === p} onClick={() => show(p)}>
+            <button
+              key={p}
+              disabled={!writableCols.length && p !== 'insert'}
+              aria-pressed={panel === p}
+              onClick={() => show(p)}
+            >
               {panelTitles[p]}
               {p === 'insert' && <ChevronDown />}
             </button>
@@ -1147,6 +1274,16 @@ function Grid({
           {!!pending.length && (
             <button onClick={() => show('backlog')}>待补排 {pending.length}</button>
           )}
+          <button
+            role="switch"
+            aria-checked={hideEmpty}
+            className="today-filter"
+            title="只显示今天有安排的列，待安排草稿不计入"
+            onClick={toggleToday}
+          >
+            <span aria-hidden="true" />
+            隐藏今日空列
+          </button>
           <button title="搜索" onClick={() => show('find')}>
             <Search />
           </button>
@@ -1167,6 +1304,12 @@ function Grid({
         </button>
       )}
       <div className="plan-body">
+        {hideEmpty && !cols.length && !panel && (
+          <div className="no-today-columns" style={{ left: (frozen * zoom) / 100 }}>
+            <span>今天没有可显示的安排</span>
+            <button onClick={toggleToday}>显示全部列</button>
+          </div>
+        )}
         <div
           className="grid-port"
           style={{ zoom: zoom / 100 }}
@@ -1223,13 +1366,39 @@ function Grid({
                       key={i}
                       style={{ width: g.width }}
                       className={g.label && g.first.type !== 'review' ? 'drag-header' : ''}
-                      title={g.label && g.first.type !== 'review' ? '长按拖动整个科目' : undefined}
+                      title={
+                        g.label
+                          ? '点击设置科目' + (g.first.type !== 'review' ? '，长按拖动整个科目' : '')
+                          : undefined
+                      }
                       onContextMenu={(e) => e.preventDefault()}
                       onPointerDown={(ev) => {
                         if (g.label && !saving) headerDrag.start(ev, g.first, true);
                       }}
                     >
-                      {g.label}
+                      {g.label && (
+                        <button
+                          type="button"
+                          className="subject-settings"
+                          aria-label={g.label + ' 科目设置'}
+                          data-muted={!subjectWheel(layout, g.label) || undefined}
+                          onKeyDown={(ev) => ev.stopPropagation()}
+                          onClick={() => {
+                            if (headerDrag.suppress.current) return;
+                            setSubjectName(g.label);
+                            setPanel('subject');
+                            setSingle(undefined);
+                            setBacklog(false);
+                          }}
+                        >
+                          <b>{g.label}</b>
+                          {subjectWheel(layout, g.label) ? (
+                            <ChevronDown size={13} />
+                          ) : (
+                            <CircleOff size={13} aria-label="不加入转盘" />
+                          )}
+                        </button>
+                      )}
                     </span>
                   ))}
                 </div>
@@ -1429,7 +1598,8 @@ function Grid({
                             onCopy={(ev) => ev.stopPropagation()}
                             onCut={(ev) => ev.stopPropagation()}
                             onMouseEnter={() => {
-                              if (drag.current === 'move') dragEnd.current = { date, col };
+                              if (drag.current === 'move' && !gripStart.current)
+                                dragEnd.current = { date, col };
                             }}
                           >
                             {annual.links.get(date + ':' + c.id)?.map((link) => (
@@ -1452,6 +1622,7 @@ function Grid({
                             )
                           : (index.get(date + ':' + c.id) ?? []);
                       const e = cell[0];
+                      const draftCell = e && c.type === 'task' && !e.block;
                       const box = blockAt(ranges, c.id, date);
                       const project = box && layout.projects.find((p) => p.id === box.project);
                       const boxLeft = box && !box.columns.includes(cols[col - 1]?.id);
@@ -1470,7 +1641,11 @@ function Grid({
                         : target &&
                           (drag.current === 'fill'
                             ? date > end && date <= target.date && col >= left && col <= right
-                            : date === target.date && col === target.col);
+                            : dropRange &&
+                              date >= dropRange.start &&
+                              date <= dropRange.end &&
+                              col >= dropRange.left &&
+                              col <= dropRange.right);
                       return (
                         <div
                           role="gridcell"
@@ -1480,6 +1655,7 @@ function Grid({
                           key={c.id}
                           className={[
                             'sheet-cell',
+                            draftCell ? 'annual-draft' : '',
                             box ? 'framed' : '',
                             boxLeft && box?.start === date ? 'has-frame-name' : '',
                             boxLeft ? 'frame-left' : '',
@@ -1510,6 +1686,7 @@ function Grid({
                             } as React.CSSProperties
                           }
                           title={[
+                            draftCell && '待安排 · 草稿，框成项目后进入清单',
                             project && projectTitle(layout, project),
                             ...cell.map((t) => t.title),
                           ]
@@ -1520,6 +1697,9 @@ function Grid({
                               !editing &&
                               ev.target === ev.currentTarget &&
                               ev.detail === 1 &&
+                              !ev.shiftKey &&
+                              start === end &&
+                              left === right &&
                               window.matchMedia('(pointer:coarse)').matches &&
                               !e &&
                               c.type !== 'stage'
@@ -1554,7 +1734,7 @@ function Grid({
                             if (panel && !['detail', 'find'].includes(panel)) setPanel(undefined);
                           }}
                           onMouseEnter={() => {
-                            if (!drag.current) return;
+                            if (!drag.current || gripStart.current) return;
                             dragEnd.current = point;
                             if (drag.current === 'select') setB(point);
                             else setTarget(point);
@@ -1651,6 +1831,9 @@ function Grid({
                               )}
                               {e && (
                                 <>
+                                  {draftCell && (
+                                    <PencilLine className="draft-mark" aria-label="待安排" />
+                                  )}
                                   {e.id === active ? (
                                     <Clock3 />
                                   ) : e.locked ? (
@@ -1720,18 +1903,25 @@ function Grid({
                                 />
                               )}
                               {chosen &&
-                                date === start &&
+                                date === end &&
                                 col === left &&
+                                !edit &&
                                 (wholeFrame || selected.length > 0) && (
                                   <button
                                     type="button"
                                     tabIndex={-1}
                                     className="move-grip"
                                     title="拖动选区"
+                                    style={{ left: selectionWidth / 2 }}
                                     onPointerDown={(ev) => {
                                       if (!ev.isPrimary || ev.button !== 0) return;
                                       ev.stopPropagation();
                                       ev.preventDefault();
+                                      gripStart.current = {
+                                        x: ev.clientX,
+                                        y: ev.clientY,
+                                        scrollLeft: grid.current?.scrollLeft ?? 0,
+                                      };
                                       drag.current = 'move';
                                       dragOrigin.current = point;
                                       dragEnd.current = point;
@@ -1762,6 +1952,32 @@ function Grid({
                 <X />
               </button>
             </header>
+            {panel === 'subject' && (
+              <form
+                className="column-form"
+                key={subjectName}
+                onSubmit={(ev) => {
+                  ev.preventDefault();
+                  const enabled = new FormData(ev.currentTarget).has('subjectWheel');
+                  if (enabled === subjectWheel(layout, subjectName)) return setPanel(undefined);
+                  commit({
+                    layout: setSubjectWheel(layout, subjectName, enabled),
+                    put: [],
+                    remove: [],
+                  });
+                }}
+              >
+                <div className="summary-line">{subjectName}</div>
+                <SubjectWheelField layout={layout} subject={subjectName} />
+                <small>
+                  关闭后，所有同名科目下的项目、复习和关联长期任务都不参与抽取。今日清单和完成统计照常保留。
+                </small>
+                <small>重新开启后沿用各项目原有设置。已开始的计时可以继续。</small>
+                <button className="button primary" disabled={saving}>
+                  保存科目设置
+                </button>
+              </form>
+            )}
             {(panel === 'newColumn' || (panel === 'editColumn' && targetColumn)) &&
               columnForm(
                 panel === 'editColumn' ? targetColumn : undefined,
@@ -1856,7 +2072,7 @@ function Grid({
                 </button>
                 <hr />
                 <small>
-                  长按任务类型或科目名拖动排序。双击编辑，右键查看详情。点击项目名或边框选中整框，拖动上沿移动。右下角下拉填充，双击填到框底，其他三个角调整范围。支持从
+                  框外内容是待安排草稿。点击科目名可设置转盘，长按任务类型或科目名可拖动排序。双击编辑，右键查看详情。点击项目名或边框选中整框，拖动选区下边框中间的短横条整体移动。右下角下拉填充，双击填到框底，其他三个角调整范围。支持从
                   Excel 粘贴和撤销，Shift + Enter 在格内换行。
                 </small>
               </div>
@@ -1869,7 +2085,7 @@ function Grid({
                     : left === right
                       ? columnLabel(column)
                       : right - left + 1 + ' 列'}{' '}
-                  · 已选 {selected.length} 项
+                  · 已选 {selected.length} 项{draftCount > 0 && ' · 待安排 ' + draftCount + ' 项'}
                 </div>
                 <div className="tool-wrap">
                   {column.type === 'task' && (
@@ -1958,15 +2174,28 @@ function Grid({
                   autoFocus
                   onChange={(e) => setQuery(e.target.value)}
                 />
-                {query &&
+                <label className="inline">
+                  <input
+                    type="checkbox"
+                    checked={draftOnly}
+                    onChange={(ev) => setDraftOnly(ev.target.checked)}
+                  />
+                  只看待安排草稿
+                </label>
+                {(query || draftOnly) &&
                   entries
+                    .filter((e) => !draftOnly || (isDraft(layout, e) && !archives.has(e.column)))
                     .filter((e) =>
                       (e.title + ' ' + (e.note ?? '')).toLowerCase().includes(query.toLowerCase()),
                     )
                     .slice(0, 150)
                     .map((e) => (
                       <button className="search-result" key={e.id} onClick={() => openEntry(e)}>
-                        {archives.has(e.column) && '已归档 · '}
+                        {archives.has(e.column)
+                          ? '已归档 · '
+                          : isDraft(layout, e)
+                            ? '待安排 · '
+                            : ''}
                         {e.date}　{e.title}
                       </button>
                     ))}
@@ -2038,8 +2267,13 @@ function Grid({
             <button onClick={() => unlink(frame)}>解除项目框</button>
           </>
         )}
-        {selected.some((e) => isWork(layout, e)) && (
+        {selected.some((e) => isEditableTask(layout, e)) && (
           <>
+            {draftCount > 0 && (
+              <button className="draft-label" onClick={() => setPanel('detail')}>
+                待安排 {draftCount} 项
+              </button>
+            )}
             <Palette items={selected} apply={(color) => mark(book, selected, color, commit)} />
             <button onClick={() => setPanel('detail')}>已选 {selected.length} 项</button>
           </>
