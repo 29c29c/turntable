@@ -197,7 +197,10 @@ export function ArchivePanel({
           byColumn.get(c.id)?.some((e) => match(e.title) || match(e.note ?? ''))),
     )
     .sort((a, b) => b.archivedOn!.localeCompare(a.archivedOn!));
-  if (!byColumn.size) return <p>还没有归档列。点击任务列标题旁的箭头，选择「归档此列」。</p>;
+  if (!byColumn.size)
+    return layout.blocks.some((b) => b.archivedOn) ? null : (
+      <p>还没有归档列。点击任务列标题旁的箭头，选择「归档此列」。</p>
+    );
   return (
     <>
       <input

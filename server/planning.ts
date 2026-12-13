@@ -39,7 +39,27 @@ const table = z.object({
   width: z.number().int().min(80).max(600).optional(),
 });
 export type ReviewTable = z.infer<typeof table>;
+const block = z.object({
+  id,
+  project: id,
+  columns: z.array(id).min(1).max(250),
+  start: iso,
+  end: iso,
+  archivedOn: iso.optional(),
+  table: id.optional(),
+});
+const upcoming = z.object({
+  id,
+  after: iso,
+  cells: z
+    .array(z.object({ column: id, title: name, items: z.array(z.string().max(3900)).max(3660) }))
+    .max(250),
+});
+export type ProjectBlock = z.infer<typeof block>;
+export type Upcoming = z.infer<typeof upcoming>;
 export const layoutSchema = z.object({
+  blocks: z.array(block).max(5000).default([]),
+  upcoming: z.array(upcoming).max(2500).default([]),
   tables: z.array(table).max(2000).default([]),
   projects: z.array(project).max(1000),
   columns: z.array(column).min(1).max(2500),
@@ -50,6 +70,8 @@ export const layoutSchema = z.object({
 export const entrySchema = z.object({
   id: z.string().uuid(),
   column: id,
+  block: id.optional(),
+  priorProject: id.optional(),
   date: iso.or(z.literal('')),
   title: z.string().trim().min(1).max(4000),
   project: id.optional(),
@@ -88,6 +110,8 @@ export const emptyLayout = (): Layout => ({
     type: 'task',
     hidden: false,
   })),
+  blocks: [],
+  upcoming: [],
   tables: [],
   projects: [],
   deadlines: [],
@@ -104,11 +128,14 @@ export function columnLabel(c: Column) {
   return c.subject ? c.subject + ' · ' + c.title : c.title;
 }
 export function isArchived(layout: Layout, e: Entry) {
-  return layout.columns.some((c) => c.id === e.column && !!c.archivedOn);
+  return (
+    layout.columns.some((c) => c.id === e.column && !!c.archivedOn) ||
+    (!!e.block && layout.blocks.some((b) => b.id === e.block && b.archivedOn))
+  );
 }
 export function isWork(layout: Layout, e: Entry) {
   const col = layout.columns.find((c) => c.id === e.column);
-  return col ? !col.archivedOn && isTask(col) : !!e.source || !!e.table;
+  return col ? !isArchived(layout, e) && isTask(col) : !!e.source || !!e.table;
 }
 export function annualColumns(layout: Layout, entries: Entry[]): Column[] {
   const dated = new Set(entries.filter((e) => e.date).map((e) => e.column));
@@ -242,7 +269,13 @@ export function schedule(entries: Entry[], input: Schedule, active?: string): Pa
       amount.to <= amount.from ||
       mode !== 'spread' ||
       movable.some(
-        (e) => e.table || e.rounds || e.source || e.note || e.project !== movable[0].project,
+        (e) =>
+          e.table ||
+          e.rounds ||
+          e.source ||
+          e.note ||
+          e.block !== movable[0].block ||
+          e.project !== movable[0].project,
       ))
   )
     throw Error('累计模式仅支持同一列、同一项目且没有备注和复习关联的普通任务，请检查进度范围');

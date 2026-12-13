@@ -774,6 +774,8 @@ import {
   applyPatch,
   inverse,
 } from '../server/planning.js';
+import { reshape, followMoves } from '../server/blocks.js';
+import type { Book, Patch } from '../server/planning.js';
 import { parseTable, inferStep, fillValue } from '../src/planner/sheet.js';
 test('planner import helpers keep blanks, quoted lines and numeric codes intact', () => {
   assert.deepEqual(parseTable('练习01\t"笔记\n两行"\r\n\t\r\n练习03\t4\n'), [
@@ -1002,4 +1004,91 @@ test('archive only one column, preserve reviews and history, and restore pending
   const saved = (await call(user, 'GET', '/planner')).json();
   assert.equal(saved.entries.length, 5);
   assert.equal(saved.entries.find((e: { id: string }) => e.id === second.id).title, '第二篇');
+});
+
+test('project ranges link new work, protect neighbours and leave undated drafts out of daily work', async () => {
+  const date = dayKey(now),
+    layout = emptyLayout(),
+    project = randomUUID(),
+    table = randomUUID();
+  const rounds = [{ label: '回看', days: 1 }];
+  layout.projects.push({
+    id: project,
+    title: '读新闻',
+    category: '学习',
+    color: '#537fc3',
+    wheel: true,
+  });
+  layout.tables.push({ id: table, title: '回顾', kind: 'linked', note: '', project, rounds });
+  const block = {
+    id: randomUUID(),
+    project,
+    start: date,
+    end: addDays(date, 3),
+    columns: ['col-0', 'col-1'],
+    table,
+  };
+  layout.blocks.push(block);
+  layout.upcoming.push({
+    id: randomUUID(),
+    after: date,
+    cells: [{ column: 'col-0', title: '待排', items: ['不要计时'] }],
+  });
+  const get = async (): Promise<Book> => (await call(user, 'GET', '/planner')).json();
+  const today = async () => (await call(user, 'GET', '/today')).json().items;
+  const write = async (revision: number, patch: Patch, status = 200) => {
+    const res = await call(user, 'PATCH', '/planner', { revision, patch });
+    assert.equal(res.statusCode, status, res.body);
+  };
+  await write(0, { layout, put: [], remove: [] });
+  assert.equal((await today()).length, 0);
+  const task = newEntry('新闻01', date, 'col-1');
+  await write(1, { put: [task], remove: [] });
+  const book = await get(),
+    root = book.entries[0];
+  assert.equal(root.block, block.id);
+  assert.equal(root.table, table);
+  assert.equal(root.project, project);
+  assert.deepEqual(root.rounds, rounds);
+  assert.equal((await today())[0].groupTitle, '读新闻');
+  await write(
+    2,
+    { layout: { ...layout, blocks: [block, { ...block, id: randomUUID() }] }, put: [], remove: [] },
+    409,
+  );
+  const moved = followMoves(
+    book,
+    { put: [{ ...root, date: addDays(date, 2) }], remove: [] },
+    block.id,
+  );
+  assert.equal(moved.layout?.blocks[0].end, addDays(date, 5));
+  await write(2, moved);
+  assert.equal((await today()).length, 0);
+  await write(3, inverse(book, moved));
+  assert.equal((await today()).length, 1);
+  await write(4, { put: [{ ...root, status: 'done' }], remove: [] });
+  const completed = await get();
+  assert.equal(completed.entries.length, 2);
+  const child = completed.entries.find((e) => e.source === task.id)!;
+  assert.equal(child.date, addDays(date, 1));
+  assert.equal(child.block, undefined);
+  assert.equal(child.project, project);
+  const shrunk = reshape(completed, { ...block, columns: ['col-0'] });
+  assert.equal(shrunk.put[0].block, undefined);
+  assert.equal(shrunk.put[0].table, table);
+  await write(5, shrunk);
+  await write(6, inverse(completed, shrunk));
+  await write(7, {
+    layout: { ...layout, blocks: [{ ...block, archivedOn: date }] },
+    put: [],
+    remove: [],
+  });
+  now = nextDayStart(date);
+  const remaining = await today();
+  assert.equal(remaining.length, 1);
+  assert.equal(remaining[0].review, true);
+  assert.equal((await get()).layout.upcoming[0].cells[0].title, '待排');
+  const stats = (await call(user, 'GET', '/stats?year=2026')).json();
+  assert.equal(stats.totals.seconds, 0);
+  assert.equal(stats.totals.completed, 1);
 });

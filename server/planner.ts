@@ -1,3 +1,4 @@
+import { validateBlocks, assignBlock, blocksByColumn, blockAt } from './blocks.js';
 import type { Prisma } from '@prisma/client';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -29,7 +30,7 @@ export async function readLayout(tx: Tx, userId: string) {
   const row = await tx.planner.findUnique({ where: { userId } });
   return {
     revision: row?.revision ?? 0,
-    layout: row ? { tables: [], ...(row.layout as Omit<Layout, 'tables'>) } : emptyLayout(),
+    layout: row ? { ...emptyLayout(), ...(row.layout as Layout) } : emptyLayout(),
   };
 }
 export async function entriesFor(tx: Tx, userId: string, date?: Prisma.StringFilter | string) {
@@ -162,7 +163,20 @@ function checkBook({ entries, layout: l }: Book) {
     throw new AppError(400, '请保留至少一个可见任务列，并检查复习表和关联项目');
   if (l.columns.filter((c) => !c.archivedOn).length > 250)
     throw new AppError(400, '在用列最多 250 列，请先归档已完成的事项');
+  const ranges = validateBlocks(l);
+  const blocks = new Map(l.blocks.map((b) => [b.id, b]));
   for (const e of entries) {
+    const owner = e.block ? blocks.get(e.block) : undefined;
+    if (
+      (e.block &&
+        (!owner ||
+          owner.project !== e.project ||
+          !owner.columns.includes(e.column) ||
+          e.date < owner.start ||
+          e.date > owner.end)) ||
+      (!owner?.archivedOn && blockAt(ranges, e.column, e.date)?.id !== e.block)
+    )
+      throw new AppError(409, '任务与项目框范围不一致，请检查选区');
     const c = columns.get(e.column);
     const t = tables.get(e.table ?? '');
     if (
@@ -259,13 +273,22 @@ export function plannerRoutes(app: FastifyInstance, domain: Domain) {
         if (running && isArchived(l, running))
           throw new AppError(409, '这列还有计时中的任务，请先完成或返回转盘');
       }
-      const archived = new Set(l.columns.filter((c) => c.archivedOn).map((c) => c.id));
       if (
-        archived.size &&
-        (patch.put.some((e) => archived.has(e.column)) ||
-          changed.some((id) => archived.has(original.get(id)?.column ?? '')))
+        changed.some((id) => {
+          const prior = original.get(id);
+          return prior && isArchived(l, prior);
+        }) ||
+        patch.put.some((e) => isArchived(l, e))
       )
-        throw new AppError(409, '请先恢复归档列，再修改其中的任务');
+        throw new AppError(409, '请先恢复归档，再修改任务');
+      const ranges = blocksByColumn(l);
+      for (const e of patch.put) {
+        const frame = blockAt(ranges, e.column, e.date);
+        if (!frame) continue;
+        if ((e.block && e.block !== frame.id) || (e.table && e.project !== frame.project))
+          throw new AppError(409, '目标已有其他项目或复习安排，请调整范围');
+        Object.assign(e, assignBlock(e, frame, l, !original.has(e.id)));
+      }
       // A paint operation changes the plan only. Timed records remain independent.
       const bySource = new Map<string, Entry[]>();
       for (const e of applyPatch(before, patch).entries) {

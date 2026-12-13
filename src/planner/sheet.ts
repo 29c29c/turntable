@@ -1,6 +1,7 @@
 import {
   annualColumns,
   columnLabel,
+  isArchived,
   addDays,
   distance,
   projectOf,
@@ -62,7 +63,7 @@ export function entryIndex(entries: Entry[]) {
 export async function exportSheet({ entries, layout }: Book, year: number) {
   const { utils, writeFile } = await import('xlsx');
   const workbook = utils.book_new(),
-    index = entryIndex(entries);
+    index = entryIndex(entries.filter((e) => !isArchived(layout, e)));
   const { deadlines } = layout;
   const columns = annualColumns(layout, entries);
   const rows = [['日期', '星期', ...columns.map(columnLabel)]];
@@ -80,6 +81,15 @@ export async function exportSheet({ entries, layout }: Book, year: number) {
       ),
     ]);
     for (const d of deadlines.filter((d) => d.date === date)) rows.push([date, 'DDL', d.title]);
+    for (const row of layout.upcoming.filter((r) => r.after === date))
+      rows.push([
+        '',
+        '接下来',
+        ...columns.map((c) => {
+          const item = row.cells.find((k) => k.column === c.id);
+          return item ? [item.title, ...item.items].join('\n') : '';
+        }),
+      ]);
   }
   const sheet = utils.aoa_to_sheet(rows);
   sheet['!cols'] = [

@@ -43,7 +43,7 @@ export function useBook(today: string, revision: number, notify: (s: string) => 
     }
   }, [revision, book, saving, load, notify]);
   const save = useCallback(
-    (change?: Patch, direction?: 'undo' | 'redo') => {
+    (change?: Patch | ((book: Book) => Patch), direction?: 'undo' | 'redo') => {
       const token = version.current;
       count.current++;
       setSaving(true);
@@ -52,7 +52,11 @@ export function useBook(today: string, revision: number, notify: (s: string) => 
           if (token !== version.current || !current.current) return;
           const before = current.current;
           const h = history.current;
-          const patch = direction ? h[direction].at(-1) : change;
+          const patch = direction
+            ? h[direction].at(-1)
+            : typeof change === 'function'
+              ? change(before)
+              : change;
           if (!patch) return;
           try {
             const result = await api<{ patch: Patch; revision: number }>('/planner', 'PATCH', {

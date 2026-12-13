@@ -40,7 +40,18 @@ import {
   type Column,
   type Entry,
   type Patch,
+  type Upcoming,
+  type ProjectBlock,
 } from '../../server/planning';
+import {
+  blockAt,
+  blocksByColumn,
+  followMoves,
+  reshape,
+  validateBlocks,
+  contains,
+} from '../../server/blocks';
+import { NextRow, DraftPanel, BlockForm, ArchivedBlocks, updateDraft, type Draft } from './Blocks';
 import { type Today } from '../api';
 import { entryIndex, parseTable, quote, exportSheet, fillValue, inferStep } from './sheet';
 import { useBook } from './useBook';
@@ -58,6 +69,9 @@ type Props = {
 type Point = { date: string; col: number };
 const height = 42;
 const panelTitles = {
+  frame: '框成项目',
+  upcoming: '接下来',
+  draft: '接下来',
   fill: '批量填充',
   move: '调整排期',
   review: '安排复习',
@@ -76,12 +90,6 @@ const panelTitles = {
 type Panel = keyof typeof panelTitles;
 const short = (s: string) => s.slice(5).replace('-', '/');
 const days = '日一二三四五六';
-function week(d: string) {
-  const date = new Date(d),
-    n = date.getUTCDay() || 7;
-  const thursday = addDays(d, 4 - n);
-  return 'W' + (Math.floor(distance(thursday.slice(0, 4) + '-01-01', thursday) / 7) + 1);
-}
 export default memo(function Planner(props: Props) {
   const [targetTable, setTargetTable] = useState('');
   function openReview(id: string) {
@@ -154,8 +162,30 @@ function Grid({
 }: Props & { setTable: (id: string) => void; openReview: (id: string) => void } & ReturnType<
     typeof useBook
   > & { book: Book }) {
-  const { layout, entries } = book,
+  const { layout } = book,
     now = today.date;
+  const ranges = useMemo(() => blocksByColumn(layout), [layout]);
+  const entries = useMemo(() => {
+    const hidden = new Set(layout.blocks.filter((k) => k.archivedOn).map((k) => k.id));
+    return book.entries.filter((e) => !e.block || !hidden.has(e.block));
+  }, [book]);
+  const [frameId, setFrameId] = useState<string>();
+  const [draft, setDraft] = useState<{ rowId: string; item?: Draft }>();
+  const draftRow = layout.upcoming.find((r) => r.id === draft?.rowId);
+  const [zoom, setZoom] = useState(() =>
+    Math.min(160, Math.max(55, Number(localStorage.getItem('annual-zoom')) || 100)),
+  );
+  const [compact, setCompact] = useState(() => matchMedia('(max-width:700px)').matches);
+  useEffect(() => {
+    const m = matchMedia('(max-width:700px)');
+    const change = () => setCompact(m.matches);
+    m.addEventListener('change', change);
+    return () => m.removeEventListener('change', change);
+  }, []);
+  const frozen = compact ? 85 : 146;
+  const corner = useRef<'tl' | 'tr' | 'bl'>('tl');
+  const [resizing, setResizing] = useState(false);
+
   const active = today.items.find((i) => i.status === 'RUNNING' || i.status === 'PAUSED')?.planId;
   const [focus, setFocus] = useState(now),
     [year, setYear] = useState(+now.slice(0, 4));
@@ -175,7 +205,7 @@ function Grid({
   const [edit, setEdit] = useState<{ point: Point; text: string; entry?: Entry }>();
   const editorClosed = useRef(true);
   const grid = useRef<HTMLDivElement>(null),
-    drag = useRef<'' | 'select' | 'fill' | 'move'>(''),
+    drag = useRef<'' | 'select' | 'fill' | 'move' | 'resize'>(''),
     dragOrigin = useRef<Point>(a),
     dragEnd = useRef<Point>(a);
   const [target, setTarget] = useState<Point>();
@@ -195,18 +225,33 @@ function Grid({
       return !folded && !c.hidden;
     });
   }, [layout, entries]);
+  const groups = useMemo(() => {
+    const result: { label: string; width: number }[] = [];
+    for (const c of cols) {
+      const label = c.subject || '';
+      const last = result.at(-1);
+      if (last && label === last.label) last.width += c.width;
+      else result.push({ label, width: c.width });
+    }
+    return result;
+  }, [cols]);
+  const band = groups.some((g) => g.label) ? 25 : 0;
   const left = Math.min(a.col, b.col, cols.length - 1),
     right = Math.min(Math.max(a.col, b.col), cols.length - 1);
   const start = a.date < b.date ? a.date : b.date,
     end = a.date > b.date ? a.date : b.date;
+  const frame = layout.blocks.find((b) => b.id === frameId && !b.archivedOn);
+  const frameProject = layout.projects.find((p) => p.id === frame?.project);
   const column = cols[left] ?? layout.columns[0];
   const index = useMemo(() => entryIndex(entries), [entries]);
   const selected = useMemo(() => {
     const chosen = new Set(cols.slice(left, right + 1).map((c) => c.id));
-    return entries.filter(
-      (e) => chosen.has(e.column) && e.date <= end && (e.end ?? e.date) >= start,
+    return entries.filter((e) =>
+      frame
+        ? e.block === frame.id
+        : chosen.has(e.column) && e.date <= end && (e.end ?? e.date) >= start,
     );
-  }, [entries, cols, left, right, start, end]);
+  }, [entries, cols, left, right, start, end, frame]);
   const pending = entries.filter(
     (e) => e.date && e.date < now && e.status === 'todo' && isWork(layout, e),
   );
@@ -220,14 +265,21 @@ function Grid({
   const rows = useMemo(() => {
     const first = addDays(year + '-01-01', year === 2000 ? 0 : -366),
       last = addDays(year + '-12-31', year === 2100 ? 0 : 366);
-    return Array.from({ length: distance(first, last) + 1 }, (_, i) => {
+    const result: { date: string; ddl?: string; upcoming?: Upcoming }[] = [];
+    const extras = new Map<string, typeof result>();
+    for (const row of [
+      ...layout.deadlines.map((d) => ({ date: d.date, ddl: d.title })),
+      ...layout.upcoming.map((upcoming) => ({ date: upcoming.after, upcoming })),
+    ]) {
+      if (!extras.has(row.date)) extras.set(row.date, []);
+      extras.get(row.date)!.push(row);
+    }
+    for (let i = 0; i <= distance(first, last); i++) {
       const date = addDays(first, i);
-      return [
-        { date, ddl: undefined as string | undefined },
-        ...layout.deadlines.filter((d) => d.date === date).map((d) => ({ date, ddl: d.title })),
-      ];
-    }).flat();
-  }, [year, layout.deadlines]);
+      result.push({ date }, ...(extras.get(date) ?? []));
+    }
+    return result;
+  }, [year, layout.deadlines, layout.upcoming]);
   const jump = useRef(now);
   function go(date: string, col = 0) {
     if (!date || date < '2000-01-01' || date > '2100-12-31') return;
@@ -237,6 +289,7 @@ function Grid({
     select({ date, col });
   }
   function select(p: Point, extend = false) {
+    setFrameId(undefined);
     if (!extend) setA(p);
     setB(p);
     setBacklog(false);
@@ -257,12 +310,12 @@ function Grid({
       return;
     }
     if (el.scrollTop > i * height) el.scrollTop = i * height;
-    if (el.scrollTop + el.clientHeight < (i + 2) * height)
-      el.scrollTop = (i + 2) * height - el.clientHeight;
+    if (el.scrollTop + el.clientHeight < (i + 2) * height + band)
+      el.scrollTop = (i + 2) * height + band - el.clientHeight;
     const x = cols.slice(0, p.col).reduce((n, c) => n + c.width, 0);
     if (el.scrollLeft > x) el.scrollLeft = x;
-    else if (x + cols[p.col].width > el.scrollLeft + el.clientWidth - 200)
-      el.scrollLeft = x + cols[p.col].width - el.clientWidth + 200;
+    else if (x + cols[p.col].width > el.scrollLeft + el.clientWidth - frozen)
+      el.scrollLeft = x + cols[p.col].width - el.clientWidth + frozen;
   }
   useLayoutEffect(() => {
     if (!grid.current || !jump.current) return;
@@ -286,7 +339,70 @@ function Grid({
   useEffect(() => {
     go(now);
   }, [now]);
+  function chooseFrame(f: ProjectBlock) {
+    const visible = cols.flatMap((c, i) => (f.columns.includes(c.id) ? [i] : []));
+    if (!visible.length) return;
+    setFrameId(f.id);
+    setA({ date: f.start, col: visible[0] });
+    setB({ date: f.end, col: visible.at(-1)! });
+    setPanel(undefined);
+    setBacklog(false);
+    setSingle(undefined);
+    grid.current?.focus({ preventScroll: true });
+  }
+  useEffect(() => {
+    if (frame) chooseFrame(frame);
+    else if (frameId && !saving) setFrameId(undefined);
+  }, [frame?.start, frame?.end, frame?.id, frame?.columns.join(','), cols.length, saving]);
+  function resizeRange(p: Point) {
+    const from = corner.current === 'bl' ? start : p.date;
+    const to = corner.current === 'bl' ? p.date : end;
+    const first = corner.current === 'tr' ? left : p.col;
+    const last = corner.current === 'tr' ? p.col : right;
+    return { start: from, end: to, first, last };
+  }
+  function resizeFrame(p: Point) {
+    if (!frame) return;
+    const r = resizeRange(p),
+      columns = cols.slice(r.first, r.last + 1);
+    if (
+      r.first > r.last ||
+      r.start > r.end ||
+      columns.some((c) => c.type !== 'task') ||
+      frame.columns.some((id) => !cols.some((c) => c.id === id))
+    )
+      return notify('请在可见任务列中调整，不能越过另一侧边角');
+    const next = { ...frame, columns: columns.map((c) => c.id), start: r.start, end: r.end };
+    try {
+      commit(reshape(book, next));
+      chooseFrame(next);
+    } catch (e) {
+      notify((e as Error).message);
+    }
+  }
+  function archiveFrame(f: ProjectBlock) {
+    if (
+      selected.some((e) => e.status === 'todo') &&
+      !confirm('归档此项目框后，未完成的原任务将从清单和转盘移出。已安排的复习继续。')
+    )
+      return;
+    commit({
+      layout: {
+        ...layout,
+        blocks: layout.blocks.map((b) => (b === f ? { ...b, archivedOn: now } : b)),
+      },
+      put: [],
+      remove: [],
+    });
+    setFrameId(undefined);
+  }
   function commit(patch: Patch) {
+    try {
+      if (!patch.layout) patch = followMoves(book, patch, frame?.id);
+    } catch (err) {
+      return notify((err as Error).message);
+    }
+
     setPanel(undefined);
     setBacklog(false);
     setSingle(undefined);
@@ -395,11 +511,7 @@ function Grid({
     if (cols[p.col]?.type === 'review' && !index.has(p.date + ':' + cols[p.col].id))
       return notify('请在周期复习中添加独立条目');
     const cell = index.get(p.date + ':' + cols[p.col]?.id) ?? [];
-    if (!entry && cell.length > 1) {
-      setPanel('detail');
-      return;
-    }
-    const item = entry ?? (cell.length === 1 ? cell[0] : undefined);
+    const item = entry ?? cell[0];
     editorClosed.current = false;
     setEdit({ point: p, text: text ?? item?.title ?? '', entry: item });
   }
@@ -412,7 +524,7 @@ function Grid({
     if (entry && text === entry.title) return;
     if (text)
       put([entry ? { ...entry, title: text } : newEntry(text, point.date, cols[point.col].id)]);
-    else if (entry) remove([entry]);
+    else if (entry) commit({ put: [], remove: [entry.id] });
   }
   function status(items: Entry[], status: Entry['status']) {
     mark(book, items, status === 'todo' ? 'clear' : status, commit);
@@ -431,6 +543,26 @@ function Grid({
     if (items.some((e) => e.locked || e.id === active))
       return notify('选区包含已锁定或正在计时的任务');
     const delta = distance(origin.date, to.date);
+    if (frame && items === selected) {
+      if (to.col !== origin.col) return notify('请沿原列上下拖动项目框，左右范围可用边角调整');
+      if (!delta) return;
+      const next = { ...frame, start: addDays(frame.start, delta), end: addDays(frame.end, delta) };
+      const updated = { ...layout, blocks: layout.blocks.map((b) => (b === frame ? next : b)) };
+      try {
+        validateBlocks(updated);
+      } catch (err) {
+        return notify((err as Error).message);
+      }
+      if (entries.some((e) => e.block !== frame.id && contains(next, e)))
+        return notify('目标已有任务，请先移开或选择其他日期');
+      commit({
+        layout: updated,
+        put: items.map((e) => changeDate(e, addDays(e.date, delta))),
+        remove: [],
+      });
+      chooseFrame(next);
+      return;
+    }
     const result: Entry[] = [];
     for (const e of items) {
       const col = cols[source.findIndex((c) => c.id === e.column) + to.col - origin.col];
@@ -491,6 +623,25 @@ function Grid({
       layout: more.length ? { ...layout, columns: [...layout.columns, ...more] } : undefined,
     });
   }
+  function autoFill() {
+    const box = blockAt(ranges, cols[right].id, end);
+    if (box) return box.end > end ? fill(box.end) : notify('已到项目框底部，可拖动右下角继续填充');
+    let last = end;
+    const neighbours = [cols[left - 1], cols[right + 1]].filter(Boolean);
+    while (last < '2100-12-31') {
+      const date = addDays(last, 1);
+      if (
+        !neighbours.some((c) => index.has(date + ':' + c.id)) ||
+        cols
+          .slice(left, right + 1)
+          .some((c) => index.has(date + ':' + c.id) || blockAt(ranges, c.id, date))
+      )
+        break;
+      last = date;
+    }
+    if (last === end) return notify('没有可参照的相邻数据，可拖动右下角指定范围');
+    fill(last);
+  }
   function fill(date: string) {
     if (date <= end) return;
     const items: Entry[] = [];
@@ -506,6 +657,7 @@ function Grid({
         const title = step ? fillValue(originals.at(-1)!.title, i, step) : base.title;
         items.push({
           ...newEntry(title, d, c.id),
+          block: base.block,
           project: base.project,
           table: base.table,
           rounds: base.rounds,
@@ -523,11 +675,42 @@ function Grid({
       const kind = drag.current;
       drag.current = '';
       setTarget(undefined);
+      if (kind === 'resize') {
+        setResizing(false);
+        resizeFrame(dragEnd.current);
+      }
       if (kind === 'fill') fill(dragEnd.current.date);
       if (kind === 'move') move(selected, dragOrigin.current, dragEnd.current);
     }
+    function touchMove(ev: PointerEvent) {
+      if (ev.pointerType === 'mouse' || !drag.current || !ev.isPrimary) return;
+      // Touch drags keep the initial element as their target, even over other rows.
+      const cell = document
+        .elementFromPoint(ev.clientX, ev.clientY)
+        ?.closest<HTMLElement>('.sheet-cell');
+      if (!cell?.dataset.date) return;
+      const point = { date: cell.dataset.date, col: Number(cell.dataset.col) };
+      dragEnd.current = point;
+      setTarget(point);
+      visible(point);
+    }
+    function cancel() {
+      drag.current = '';
+      setTarget(undefined);
+      setResizing(false);
+    }
+    window.addEventListener('pointermove', touchMove);
+    window.addEventListener('pointerup', release);
     window.addEventListener('mouseup', release);
-    return () => window.removeEventListener('mouseup', release);
+    window.addEventListener('pointercancel', cancel);
+    window.addEventListener('blur', cancel);
+    return () => {
+      window.removeEventListener('pointermove', touchMove);
+      window.removeEventListener('pointerup', release);
+      window.removeEventListener('mouseup', release);
+      window.removeEventListener('pointercancel', cancel);
+      window.removeEventListener('blur', cancel);
+    };
   });
   function keyboard(e: KeyboardEvent) {
     if (e.nativeEvent.isComposing) return;
@@ -603,10 +786,27 @@ function Grid({
     return () => document.removeEventListener('keydown', undo);
   }, [save]);
   const first = Math.max(0, Math.floor(scroll / height) - 4);
-  const tableWidth =
-    (matchMedia('(max-width:700px)').matches ? 85 : 200) + cols.reduce((s, c) => s + c.width, 0);
+  const tableWidth = frozen + cols.reduce((s, c) => s + c.width, 0);
   const y = +focus.slice(0, 4),
     month = +focus.slice(5, 7);
+  const scrollAnchor = useRef<{ top: number; left: number } | undefined>(undefined);
+  function changeZoom(value: number) {
+    const next = Math.min(160, Math.max(55, value));
+    if (next === zoom) return;
+    const el = grid.current;
+    if (el) scrollAnchor.current = { top: el.scrollTop, left: el.scrollLeft };
+    localStorage.setItem('annual-zoom', String(next));
+    setZoom(next);
+  }
+  useLayoutEffect(() => {
+    if (grid.current && scrollAnchor.current) {
+      grid.current.scrollTop = scrollAnchor.current.top;
+      grid.current.scrollLeft = scrollAnchor.current.left;
+      setScroll(grid.current.scrollTop);
+      setSize(grid.current.clientHeight);
+      scrollAnchor.current = undefined;
+    }
+  }, [zoom]);
   function jumpMonth(d: number) {
     go(new Date(Date.UTC(y, month - 1 + d, 1)).toISOString().slice(0, 10));
   }
@@ -779,6 +979,9 @@ function Grid({
           >
             <Redo2 />
           </button>
+          <button aria-pressed={panel === 'frame'} onClick={() => show('frame')}>
+            框成项目
+          </button>
           {(['fill', 'move', 'review', 'insert'] as const).map((p) => (
             <button key={p} aria-pressed={panel === p} onClick={() => show(p)}>
               {panelTitles[p]}
@@ -794,7 +997,7 @@ function Grid({
             }}
           >
             <Archive />
-            已归档{archives.size > 0 && ' ' + archives.size}
+            已归档 {archives.size + layout.blocks.filter((b) => b.archivedOn).length || null}
           </button>
           <button title="更多操作" aria-label="更多操作" onClick={() => show('more')}>
             <MoreHorizontal />
@@ -825,6 +1028,7 @@ function Grid({
       <div className="plan-body">
         <div
           className="grid-port"
+          style={{ zoom: zoom / 100 }}
           ref={grid}
           tabIndex={0}
           role="grid"
@@ -857,12 +1061,25 @@ function Grid({
         >
           <div
             className="grid-sheet"
-            style={{ width: tableWidth, height: height * (rows.length + 1) }}
+            style={{ width: tableWidth, height: height * (rows.length + 1) + band }}
           >
-            <div role="row" className="sheet-head">
+            <div
+              role="row"
+              className="sheet-head"
+              style={{ height: height + band, paddingTop: band }}
+            >
+              {!!band && (
+                <div className="subject-band">
+                  <span style={{ width: frozen }}>科目</span>
+                  {groups.map((g, i) => (
+                    <span key={i} style={{ width: g.width }}>
+                      {g.label}
+                    </span>
+                  ))}
+                </div>
+              )}
               <div className="frozen">
                 <span>月</span>
-                <span>周</span>
                 <span>日期</span>
               </div>
               {cols.map((c, col) => (
@@ -874,6 +1091,8 @@ function Grid({
                         : columnLabel(c) + ' · 单击选中全年，双击设置列'
                     }
                     onClick={() => {
+                      setFrameId(undefined);
+                      setSingle(undefined);
                       setA({ date: y + '-01-01', col });
                       setB({ date: y + '-12-31', col });
                       setBacklog(false);
@@ -887,7 +1106,6 @@ function Grid({
                           : setPanel('columns')
                     }
                   >
-                    {c.subject && <small>{c.subject}</small>}
                     {c.title}
                   </button>
                   {c.type === 'task' && (
@@ -915,7 +1133,8 @@ function Grid({
                         el = e.currentTarget.parentElement!;
                       const move = (ev: MouseEvent) => {
                         el.style.width =
-                          Math.min(600, Math.max(80, c.width + ev.clientX - x)) + 'px';
+                          Math.min(600, Math.max(80, c.width + ((ev.clientX - x) * 100) / zoom)) +
+                          'px';
                       };
                       window.addEventListener('mousemove', move);
                       window.addEventListener(
@@ -931,225 +1150,368 @@ function Grid({
                 </div>
               ))}
             </div>
-            {rows.slice(first, first + Math.ceil(size / height) + 10).map(({ date, ddl }, i) => {
-              const top = (first + i + 1) * height,
-                weekday = new Date(date).getUTCDay(),
-                today = date === now;
-              const mon = date.endsWith('-01') || (date === focus && +date.slice(8) > 4),
-                monNumber = +date.slice(5, 7);
-              if (ddl)
+            {rows
+              .slice(first, first + Math.ceil(size / height) + 10)
+              .map(({ date, ddl, upcoming }, i) => {
+                const top = (first + i + 1) * height + band,
+                  weekday = new Date(date).getUTCDay(),
+                  today = date === now;
+                const mon = date.endsWith('-01') || (date === focus && +date.slice(8) > 4),
+                  monNumber = +date.slice(5, 7);
+                if (upcoming)
+                  return (
+                    <NextRow
+                      key={upcoming.id}
+                      row={upcoming}
+                      cols={cols}
+                      top={top}
+                      edit={(item) =>
+                        void save((current) => updateDraft(current, upcoming.id, item))
+                      }
+                      open={(item) => {
+                        setDraft({ rowId: upcoming.id, item });
+                        setPanel('draft');
+                      }}
+                      manage={() => {
+                        setDraft({ rowId: upcoming.id });
+                        setPanel('draft');
+                      }}
+                    />
+                  );
+                if (ddl)
+                  return (
+                    <div className="sheet-row ddl-row" key={top} style={{ top }}>
+                      <div className="frozen" />
+                      <button
+                        onClick={() => {
+                          select({ date, col: 0 });
+                          setPanel('ddl');
+                        }}
+                      >
+                        <Flag /> DDL　{ddl}
+                      </button>
+                    </div>
+                  );
                 return (
-                  <div className="sheet-row ddl-row" key={top} style={{ top }}>
-                    <div className="frozen" />
-                    <button
-                      onClick={() => {
-                        select({ date, col: 0 });
-                        setPanel('ddl');
-                      }}
-                    >
-                      <Flag /> DDL　{ddl}
-                    </button>
-                  </div>
-                );
-              return (
-                <div
-                  className={
-                    'sheet-row' +
-                    (today ? ' now' : '') +
-                    (date.endsWith('-01') ? ' month-start' : '')
-                  }
-                  key={date}
-                  style={{ top }}
-                  role="row"
-                >
-                  <div className="frozen">
-                    <span>{mon ? monNumber + '月' : ''}</span>
-                    <span>
-                      {weekday === 1 || (date === focus && (weekday === 0 || weekday > 4))
-                        ? week(date)
-                        : ''}
-                    </span>
-                    <button
-                      onClick={() => {
-                        setA({ date, col: 0 });
-                        setB({ date, col: cols.length - 1 });
-                        setPanel('detail');
-                      }}
-                    >
-                      {short(date)}
-                      <small>{days[weekday]}</small>
-                    </button>
-                  </div>
-                  {cols.map((c, col) => {
-                    const point = { date, col };
-                    const cell =
-                      c.type === 'stage'
-                        ? entries.filter(
-                            (e) => e.column === c.id && e.date <= date && (e.end ?? e.date) >= date,
-                          )
-                        : (index.get(date + ':' + c.id) ?? []);
-                    const e = cell[0];
-                    const chosen = date >= start && date <= end && col >= left && col <= right;
-                    const editing = edit?.point.col === col && edit.point.date === date;
-                    const preview =
-                      target &&
-                      (drag.current === 'fill'
-                        ? date > end && date <= target.date && col >= left && col <= right
-                        : date === target.date && col === target.col);
-                    return (
-                      <div
-                        role="gridcell"
-                        data-date={date}
-                        data-col={col}
-                        aria-selected={chosen}
-                        key={c.id}
-                        className={[
-                          'sheet-cell',
-                          c.type,
-                          e && cell.every((t) => t.status === 'done')
-                            ? 'done'
-                            : e && cell.every((t) => t.status === 'skip')
-                              ? 'skip'
-                              : e && cell.every((t) => t.white)
-                                ? 'white'
-                                : '',
-                          chosen ? 'chosen' : '',
-                          preview ? 'drop' : '',
-                          chosen && col === left ? 'edge-l' : '',
-                          chosen && col === right ? 'edge-r' : '',
-                          chosen && date === start ? 'edge-t' : '',
-                          chosen && date === end ? 'edge-b' : '',
-                        ].join(' ')}
-                        style={{ width: c.width, flexGrow: 1 }}
-                        title={cell.map((t) => t.title).join('\n')}
-                        onClick={(ev) => {
-                          if (
-                            !editing &&
-                            ev.detail === 1 &&
-                            window.matchMedia('(pointer:coarse)').matches &&
-                            !e &&
-                            c.type !== 'stage'
-                          )
-                            begin(point);
-                        }}
-                        onMouseDown={(ev) => {
-                          if (editing || ev.button !== 0) return;
-                          ev.preventDefault();
-                          if (edit) finish();
-                          grid.current?.focus({ preventScroll: true });
-                          dragOrigin.current = point;
-                          dragEnd.current = point;
-                          if (chosen && ev.altKey) {
-                            drag.current = 'move';
-                            return;
-                          }
-                          drag.current = 'select';
-                          select(point, ev.shiftKey);
-                          if (panel && !['detail', 'find'].includes(panel)) setPanel(undefined);
-                        }}
-                        onMouseEnter={() => {
-                          if (!drag.current) return;
-                          dragEnd.current = point;
-                          if (drag.current === 'select') setB(point);
-                          else setTarget(point);
-                          visible(point);
-                        }}
-                        onDoubleClick={() => {
-                          if (!editing) {
-                            if (c.type === 'stage' && !e) setPanel('insert');
-                            else begin(point, undefined, e);
-                          }
-                        }}
-                        onContextMenu={(ev) => {
-                          ev.preventDefault();
-                          if (!chosen) select(point);
+                  <div
+                    className={
+                      'sheet-row' +
+                      (today ? ' now' : '') +
+                      (date.endsWith('-01') ? ' month-start' : '')
+                    }
+                    key={date}
+                    style={{ top }}
+                    role="row"
+                  >
+                    <div className="frozen">
+                      <span>{mon ? monNumber + '月' : ''}</span>
+                      <button
+                        className={
+                          'date-cell ' +
+                          (weekday === 1 ? 'week-start' : weekday === 0 ? 'week-end' : '')
+                        }
+                        onClick={() => {
+                          setFrameId(undefined);
+                          setA({ date, col: 0 });
+                          setB({ date, col: cols.length - 1 });
                           setPanel('detail');
                         }}
                       >
-                        {editing ? (
-                          <textarea
-                            autoFocus
-                            aria-label="编辑单元格"
-                            value={edit.text}
-                            onChange={(ev) => setEdit({ ...edit, text: ev.target.value })}
-                            onFocus={(ev) => {
-                              if (edit.entry?.title === edit.text) ev.target.select();
-                              else ev.target.setSelectionRange(edit.text.length, edit.text.length);
-                            }}
-                            onBlur={finish}
-                          />
-                        ) : (
-                          <>
-                            {e && (
-                              <>
-                                {e.id === active ? (
-                                  <Clock3 />
-                                ) : e.locked ? (
-                                  <Lock />
-                                ) : e.status === 'done' ? (
-                                  <Check />
-                                ) : e.status === 'skip' ? (
-                                  <Minus />
-                                ) : e.source ? (
-                                  <RefreshCw />
-                                ) : null}
-                                <span className="cell-copy">
-                                  {c.type === 'stage' &&
-                                  e.date !== date &&
-                                  i !== 0 &&
-                                  date !== focus
-                                    ? ''
-                                    : e.title}
-                                </span>
-                                {cell.length > 1 && (
-                                  <button className="cell-count" onClick={() => setPanel('detail')}>
-                                    +{cell.length - 1}
-                                  </button>
-                                )}
-                                {chosen && cell.length === 1 && (
+                        {short(date)}
+                        <small>{days[weekday]}</small>
+                      </button>
+                    </div>
+                    {cols.map((c, col) => {
+                      const point = { date, col };
+                      const cell =
+                        c.type === 'stage'
+                          ? entries.filter(
+                              (e) =>
+                                e.column === c.id && e.date <= date && (e.end ?? e.date) >= date,
+                            )
+                          : (index.get(date + ':' + c.id) ?? []);
+                      const e = cell[0];
+                      const box = blockAt(ranges, c.id, date);
+                      const project = box && layout.projects.find((p) => p.id === box.project);
+                      const boxLeft = box && !box.columns.includes(cols[col - 1]?.id);
+                      const boxRight = box && !box.columns.includes(cols[col + 1]?.id);
+                      const boxChosen = box && box.id === frame?.id;
+                      const resize = resizing && target ? resizeRange(target) : undefined;
+                      const chosen = frame
+                        ? !!boxChosen
+                        : date >= start && date <= end && col >= left && col <= right;
+                      const editing = edit?.point.col === col && edit.point.date === date;
+                      const preview = resize
+                        ? date >= resize.start &&
+                          date <= resize.end &&
+                          col >= resize.first &&
+                          col <= resize.last
+                        : target &&
+                          (drag.current === 'fill'
+                            ? date > end && date <= target.date && col >= left && col <= right
+                            : date === target.date && col === target.col);
+                      return (
+                        <div
+                          role="gridcell"
+                          data-date={date}
+                          data-col={col}
+                          aria-selected={chosen}
+                          key={c.id}
+                          className={[
+                            'sheet-cell',
+                            box ? 'framed' : '',
+                            boxLeft && box?.start === date ? 'has-frame-name' : '',
+                            boxLeft ? 'frame-left' : '',
+                            boxRight ? 'frame-right' : '',
+                            box?.start === date ? 'frame-start' : '',
+                            box?.end === date ? 'frame-end' : '',
+                            boxChosen ? 'frame-picked' : '',
+                            c.type,
+                            e && cell.every((t) => t.status === 'done')
+                              ? 'done'
+                              : e && cell.every((t) => t.status === 'skip')
+                                ? 'skip'
+                                : e && cell.every((t) => t.white)
+                                  ? 'white'
+                                  : '',
+                            chosen ? 'chosen' : '',
+                            preview ? 'drop' : '',
+                            chosen && col === left ? 'edge-l' : '',
+                            chosen && col === right ? 'edge-r' : '',
+                            chosen && date === start ? 'edge-t' : '',
+                            chosen && date === end ? 'edge-b' : '',
+                          ].join(' ')}
+                          style={
+                            {
+                              width: c.width,
+                              flexGrow: 1,
+                              '--frame': project?.color,
+                            } as React.CSSProperties
+                          }
+                          title={[project?.title, ...cell.map((t) => t.title)]
+                            .filter(Boolean)
+                            .join('\n')}
+                          onClick={(ev) => {
+                            if (
+                              !editing &&
+                              ev.target === ev.currentTarget &&
+                              ev.detail === 1 &&
+                              window.matchMedia('(pointer:coarse)').matches &&
+                              !e &&
+                              c.type !== 'stage'
+                            )
+                              begin(point);
+                          }}
+                          onMouseDown={(ev) => {
+                            if (editing || ev.button !== 0) return;
+                            if (box && !ev.shiftKey && !ev.altKey) {
+                              const rect = ev.currentTarget.getBoundingClientRect();
+                              if (
+                                (boxRight && rect.right - ev.clientX < 5) ||
+                                (date === box.start && ev.clientY - rect.top < 4) ||
+                                (date === box.end && rect.bottom - ev.clientY < 4)
+                              ) {
+                                ev.preventDefault();
+                                chooseFrame(box);
+                                return;
+                              }
+                            }
+                            ev.preventDefault();
+                            if (edit) finish();
+                            grid.current?.focus({ preventScroll: true });
+                            dragOrigin.current = point;
+                            dragEnd.current = point;
+                            if (chosen && ev.altKey) {
+                              drag.current = 'move';
+                              return;
+                            }
+                            drag.current = 'select';
+                            select(point, ev.shiftKey);
+                            if (panel && !['detail', 'find'].includes(panel)) setPanel(undefined);
+                          }}
+                          onMouseEnter={() => {
+                            if (!drag.current) return;
+                            dragEnd.current = point;
+                            if (drag.current === 'select') setB(point);
+                            else setTarget(point);
+                            visible(point);
+                          }}
+                          onDoubleClick={(ev) => {
+                            if (
+                              (ev.target as Element).closest(
+                                'button:not(.cell-copy),.frame-knob,.move-grip',
+                              )
+                            )
+                              return;
+                            if (!editing) {
+                              if (c.type === 'stage' && !e) setPanel('insert');
+                              else begin(point, undefined, e);
+                            }
+                          }}
+                          onContextMenu={(ev) => {
+                            ev.preventDefault();
+                            if (!chosen) select(point);
+                            setPanel('detail');
+                          }}
+                        >
+                          {editing ? (
+                            <textarea
+                              autoFocus
+                              aria-label="编辑单元格"
+                              value={edit.text}
+                              onChange={(ev) => setEdit({ ...edit, text: ev.target.value })}
+                              onFocus={(ev) => {
+                                if (edit.entry?.title === edit.text) ev.target.select();
+                                else
+                                  ev.target.setSelectionRange(edit.text.length, edit.text.length);
+                              }}
+                              onBlur={finish}
+                            />
+                          ) : (
+                            <>
+                              {box && project && (
+                                <>
+                                  {boxLeft && (
+                                    <button
+                                      className="frame-rail"
+                                      aria-label={'选中项目框 ' + project.title}
+                                      onMouseDown={(ev) => {
+                                        ev.stopPropagation();
+                                        ev.preventDefault();
+                                        chooseFrame(box);
+                                      }}
+                                      onClick={() => chooseFrame(box)}
+                                    />
+                                  )}
+                                  {boxLeft && box.start === date && (
+                                    <button
+                                      className="frame-name"
+                                      onMouseDown={(ev) => ev.stopPropagation()}
+                                      onClick={() => chooseFrame(box)}
+                                    >
+                                      {project.title}
+                                    </button>
+                                  )}
+                                  {boxChosen &&
+                                    (['tl', 'tr', 'bl'] as const).map((k) => {
+                                      if (
+                                        date !== (k === 'bl' ? end : start) ||
+                                        col !== (k === 'tr' ? right : left)
+                                      )
+                                        return null;
+                                      return (
+                                        <button
+                                          type="button"
+                                          tabIndex={-1}
+                                          key={k}
+                                          className={'frame-knob ' + k}
+                                          title="拖动调整项目范围"
+                                          onPointerDown={(ev) => {
+                                            if (!ev.isPrimary || ev.button !== 0) return;
+                                            ev.stopPropagation();
+                                            ev.preventDefault();
+                                            corner.current = k;
+                                            drag.current = 'resize';
+                                            dragEnd.current = point;
+                                            setResizing(true);
+                                          }}
+                                        />
+                                      );
+                                    })}
+                                </>
+                              )}
+                              {e && (
+                                <>
+                                  {e.id === active ? (
+                                    <Clock3 />
+                                  ) : e.locked ? (
+                                    <Lock />
+                                  ) : e.status === 'done' ? (
+                                    <Check />
+                                  ) : e.status === 'skip' ? (
+                                    <Minus />
+                                  ) : e.source ? (
+                                    <RefreshCw />
+                                  ) : null}
                                   <button
-                                    title="任务详情"
-                                    className="cell-details"
-                                    onClick={() => setPanel('detail')}
+                                    className="cell-copy"
+                                    tabIndex={-1}
+                                    onClick={(ev) => {
+                                      if (!ev.detail) begin(point, undefined, e);
+                                    }}
                                   >
-                                    <MoreHorizontal />
+                                    {c.type === 'stage' &&
+                                    e.date !== date &&
+                                    i !== 0 &&
+                                    date !== focus
+                                      ? ''
+                                      : e.title}
                                   </button>
+                                  {cell.length > 1 && (
+                                    <button
+                                      className="cell-count"
+                                      onClick={() => setPanel('detail')}
+                                    >
+                                      +{cell.length - 1}
+                                    </button>
+                                  )}
+                                  {chosen && cell.length === 1 && (
+                                    <button
+                                      title="任务详情"
+                                      className="cell-details"
+                                      onClick={() => setPanel('detail')}
+                                    >
+                                      <MoreHorizontal />
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                              {c.type !== 'review' && chosen && date === end && col === right && (
+                                <button
+                                  type="button"
+                                  tabIndex={-1}
+                                  title="下拖填充，双击填至框底或邻列末尾"
+                                  onDoubleClick={(ev) => {
+                                    ev.stopPropagation();
+                                    autoFill();
+                                  }}
+                                  className="handle"
+                                  onPointerDown={(ev) => {
+                                    if (!ev.isPrimary || ev.button !== 0) return;
+                                    ev.stopPropagation();
+                                    ev.preventDefault();
+                                    drag.current = 'fill';
+                                    dragEnd.current = point;
+                                  }}
+                                />
+                              )}
+                              {chosen &&
+                                date === start &&
+                                col === left &&
+                                (frame || selected.length > 0) && (
+                                  <button
+                                    type="button"
+                                    tabIndex={-1}
+                                    className="move-grip"
+                                    title="拖动选区"
+                                    onPointerDown={(ev) => {
+                                      if (!ev.isPrimary || ev.button !== 0) return;
+                                      ev.stopPropagation();
+                                      ev.preventDefault();
+                                      drag.current = 'move';
+                                      dragOrigin.current = point;
+                                      dragEnd.current = point;
+                                    }}
+                                  />
                                 )}
-                              </>
-                            )}
-                            {c.type !== 'review' && chosen && date === end && col === right && (
-                              <span
-                                title="下拖填充"
-                                className="handle"
-                                onMouseDown={(ev) => {
-                                  ev.stopPropagation();
-                                  ev.preventDefault();
-                                  drag.current = 'fill';
-                                  dragEnd.current = point;
-                                }}
-                              />
-                            )}
-                            {chosen && date === start && col === left && selected.length > 0 && (
-                              <span
-                                className="move-grip"
-                                title="拖动选区"
-                                onMouseDown={(ev) => {
-                                  ev.stopPropagation();
-                                  ev.preventDefault();
-                                  drag.current = 'move';
-                                  dragOrigin.current = point;
-                                  dragEnd.current = point;
-                                }}
-                              />
-                            )}
-                          </>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              );
-            })}
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })}
           </div>
         </div>
         {panel && (
@@ -1165,6 +1527,32 @@ function Grid({
                 panel === 'editColumn' ? targetColumn : undefined,
                 panel === 'newColumn' ? targetColumn : undefined,
               )}
+            {panel === 'frame' && (
+              <BlockForm
+                book={book}
+                range={{ start, end, columns: cols.slice(left, right + 1).map((c) => c.id) }}
+                save={commit}
+                notify={notify}
+                choose={chooseFrame}
+              />
+            )}
+            {panel === 'draft' && draftRow && (
+              <DraftPanel
+                key={draftRow.id + draft?.item?.column}
+                row={draftRow}
+                draft={draft?.item}
+                book={book}
+                save={commit}
+                notify={notify}
+                go={(d, id) =>
+                  go(
+                    d,
+                    cols.findIndex((c) => c.id === id),
+                  )
+                }
+              />
+            )}
+            {panel === 'archive' && <ArchivedBlocks book={book} save={commit} notify={notify} />}
             {panel === 'archive' && (
               <ArchivePanel
                 layout={layout}
@@ -1184,11 +1572,17 @@ function Grid({
               <SchedulePanel {...context} today={now} active={active ?? undefined} />
             )}
             {panel === 'review' && (
-              <ReviewPanel selectTable={setTable} key={tasks[0]?.id} {...context} />
+              <ReviewPanel
+                frameId={frame?.id}
+                selectTable={setTable}
+                key={tasks[0]?.id}
+                {...context}
+              />
             )}
-            {['insert', 'columns', 'project', 'ddl'].includes(panel) && (
+            {['insert', 'columns', 'project', 'ddl', 'upcoming'].includes(panel) && (
               <Structure
                 {...context}
+                frame={frame}
                 taskForm={columnForm(undefined, column.type === 'review' ? undefined : column)}
                 archive={archiveColumn}
                 initial={panel === 'insert' ? (column.type === 'stage' ? 'stage' : 'task') : panel}
@@ -1199,6 +1593,7 @@ function Grid({
               <div className="plan-menu">
                 <button onClick={() => show('columns')}>管理列、排序和隐藏</button>
                 <button onClick={() => show('project')}>项目管理</button>
+                <button onClick={() => show('upcoming')}>插入接下来行</button>
                 <button onClick={() => show('ddl')}>插入 DDL 行</button>
                 <button onClick={() => show('backlog')}>待补排（{pending.length}）</button>
                 <button
@@ -1211,8 +1606,8 @@ function Grid({
                 </button>
                 <hr />
                 <small>
-                  双击编辑，右键查看详情。拖动选区顶部移动，拖动右下角填充。支持从 Excel
-                  粘贴和撤销，Shift + Enter 在格内换行。
+                  双击编辑，右键查看详情。点击项目名或边框选中整框，拖动上沿移动。右下角下拉填充，双击填到框底，其他三个角调整范围。支持从
+                  Excel 粘贴和撤销，Shift + Enter 在格内换行。
                 </small>
               </div>
             )}
@@ -1222,6 +1617,7 @@ function Grid({
                   {column.title} · 已选 {selected.length} 项
                 </div>
                 <div className="tool-wrap">
+                  <button onClick={() => setPanel('frame')}>将选区框成项目</button>
                   <button onClick={() => status(selected, 'done')}>全部完成</button>
                   <button onClick={() => status(selected, 'skip')}>全部跳过</button>
                   <button onClick={() => status(selected, 'todo')}>恢复待办</button>
@@ -1234,7 +1630,7 @@ function Grid({
                   <button onClick={() => setPanel('columns')}>管理列</button>
                   <button onClick={() => setPanel('project')}>新建项目</button>
                 </div>
-                {!!selected.length && !selected.some((e) => e.table || e.source) && (
+                {!!selected.length && !selected.some((e) => e.block || e.table || e.source) && (
                   <ProjectSelect
                     layout={layout}
                     value={selected[0].project}
@@ -1321,6 +1717,39 @@ function Grid({
         )}
       </div>
       <footer className="plan-foot">
+        <div className="zoom-tools">
+          <button title="缩小年表" disabled={zoom <= 55} onClick={() => changeZoom(zoom - 10)}>
+            −
+          </button>
+          <button title="恢复 100%" onClick={() => changeZoom(100)}>
+            {zoom}%
+          </button>
+          <button title="放大年表" disabled={zoom >= 160} onClick={() => changeZoom(zoom + 10)}>
+            ＋
+          </button>
+        </div>
+        {frame && frameProject && (
+          <>
+            <strong
+              style={{
+                borderLeft: '4px solid ' + frameProject.color,
+                paddingLeft: 6,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {frameProject.title}
+            </strong>
+            <button onClick={() => archiveFrame(frame)}>归档项目框</button>
+            <button
+              onClick={() => {
+                commit(reshape(book, frame, true));
+                setFrameId(undefined);
+              }}
+            >
+              解除项目框
+            </button>
+          </>
+        )}
         {selected.some((e) => isWork(layout, e)) && (
           <>
             <Palette items={selected} apply={(color) => mark(book, selected, color, commit)} />

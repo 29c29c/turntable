@@ -80,14 +80,25 @@ export function ReviewPanel({
   save,
   notify,
   selectTable,
-}: Actions & { selectTable: (id: string) => void; layout: Layout; selected: Entry[] }) {
+  frameId,
+}: Actions & {
+  frameId?: string;
+  selectTable: (id: string) => void;
+  layout: Layout;
+  selected: Entry[];
+}) {
   const usable = selected.filter(
     (e) =>
       !e.source &&
       e.status !== 'skip' &&
       layout.columns.some((c) => c.id === e.column && c.type === 'task'),
   );
-  const project = usable.length ? projectOf(layout, usable[0]) : undefined;
+  const frame = layout.blocks.find((b) => b.id === frameId);
+  const project = frame
+    ? layout.projects.find((p) => p.id === frame.project)
+    : usable.length
+      ? projectOf(layout, usable[0])
+      : undefined;
   const available = layout.tables.filter(
     (t) => t.kind === 'linked' && t.rounds && t.project === project?.id,
   );
@@ -102,7 +113,8 @@ export function ReviewPanel({
   if (usable.some((e) => projectOf(layout, e).id !== project.id))
     return <p>请一次选择同一项目的任务。</p>;
   const fresh = usable.filter((e) => !e.rounds);
-  if (!fresh.length) return <p>选中的任务已有安排，可在「周期复习」中跟进。</p>;
+  if (!fresh.length && (!frame || frame.table))
+    return <p>选中的任务已有安排，可在「周期复习」中跟进。</p>;
   function apply() {
     const next: ReviewTable = table ?? {
       id: crypto.randomUUID(),
@@ -120,15 +132,18 @@ export function ReviewPanel({
     save({
       put: fresh.map((e) => ({ ...e, table: next.id, rounds, project: next.project })),
       remove: [],
-      layout: table
-        ? undefined
-        : {
-            ...layout,
-            tables: [...layout.tables, next],
-            templates: name.trim()
-              ? [...layout.templates, { title: name.trim(), rounds }]
-              : layout.templates,
-          },
+      layout:
+        table && !frameId
+          ? undefined
+          : {
+              ...layout,
+              blocks: layout.blocks.map((b) => (b.id === frameId ? { ...b, table: next.id } : b)),
+              tables: table ? layout.tables : [...layout.tables, next],
+              templates:
+                !table && name.trim()
+                  ? [...layout.templates, { title: name.trim(), rounds }]
+                  : layout.templates,
+            },
     });
   }
   return (
@@ -184,13 +199,14 @@ export function ReviewPanel({
           {rounds.map((r) => (
             <div key={r.days}>
               <time>+{r.days} 天</time>
-              {r.label}　{addDays(fresh[0].finished ?? fresh[0].date, r.days)}
+              {r.label}　{addDays(fresh[0]?.finished ?? fresh[0]?.date ?? frame!.start, r.days)}
             </div>
           ))}
         </div>
       ) : (
         <p>请按递增顺序输入天数，如 1/3/7。</p>
       )}
+      {frame && <small>以后在框内新增的任务也会自动关联这张复习表。</small>}
       <small>按实际完成日生成，后续各轮只在周期复习和当日清单中展开。</small>
       <button
         className="button primary apply"
@@ -637,7 +653,7 @@ function ReviewGrid({
                       <input
                         aria-label="条目名称"
                         readOnly={isArchived(layout, e)}
-                        title={isArchived(layout, e) ? '年表原列已归档' : undefined}
+                        title={isArchived(layout, e) ? '年表原任务已归档' : undefined}
                         key={e.title}
                         defaultValue={e.title}
                         onBlur={(ev) => {

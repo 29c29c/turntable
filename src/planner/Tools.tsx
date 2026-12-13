@@ -314,6 +314,7 @@ export function FillPanel({
       return {
         ...newEntry(text, d, column.id),
         units: mode === 'range' ? b - a : undefined,
+        block: selected[0]?.block,
         project: selected[0]?.project,
         table: selected[0]?.table,
         rounds: selected[0]?.rounds,
@@ -417,7 +418,9 @@ export function Structure({
   initial,
   archive,
   taskForm,
+  frame,
 }: {
+  frame?: Layout['blocks'][number];
   taskForm: React.ReactNode;
   entries: Entry[];
   initial: string;
@@ -427,7 +430,7 @@ export function Structure({
     [title, setTitle] = useState(''),
     [when, setWhen] = useState(date),
     [end, setEnd] = useState(selected.at(-1)?.date ?? date),
-    [projects, setProjects] = useState<string[]>([]);
+    [projects, setProjects] = useState<string[]>(frame ? [frame.project] : []);
   const [category, setCategory] = useState('学习'),
     [wheel, setWheel] = useState(true),
     [color, setColor] = useState(colors[layout.projects.length % colors.length]),
@@ -439,7 +442,13 @@ export function Structure({
   function submit(e: FormEvent) {
     e.preventDefault();
     const id = edit || uid();
-    if (mode === 'project') {
+    if (mode === 'upcoming') {
+      save({
+        layout: { ...layout, upcoming: [...layout.upcoming, { id, after: when, cells: [] }] },
+        put: [],
+        remove: [],
+      });
+    } else if (mode === 'project') {
       const p = { id, title, category, wheel, color };
       const list = edit
         ? layout.projects.map((item) => (item.id === edit ? p : item))
@@ -451,7 +460,9 @@ export function Structure({
       save({
         layout: { ...layout, columns, projects: list },
         put: !edit
-          ? selected.filter((e) => !e.source && !e.table).map((e) => ({ ...e, project: id }))
+          ? selected
+              .filter((e) => !e.source && !e.table && !e.block)
+              .map((e) => ({ ...e, project: id }))
           : [],
         remove: [],
       });
@@ -501,6 +512,7 @@ export function Structure({
             {column.type === 'stage' ? '添加阶段区间' : '插入分类 / 阶段列'}
           </option>
 
+          <option value="upcoming">插入接下来行</option>
           <option value="ddl">插入 DDL 行</option>
           <option value="project">项目管理</option>
           <option value="columns">管理所有列</option>
@@ -575,6 +587,15 @@ export function Structure({
             )}
           </div>
         ))
+      ) : mode === 'upcoming' ? (
+        <form onSubmit={submit}>
+          <label>
+            插在此日期之后
+            <input type="date" required value={when} onChange={(e) => setWhen(e.target.value)} />
+          </label>
+          <small>独立的待排行，不占日期。可以只填项目名或粘贴一列进度。</small>
+          <button className="button primary">插入接下来行</button>
+        </form>
       ) : mode === 'task' ? (
         taskForm
       ) : (
