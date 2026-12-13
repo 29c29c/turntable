@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Plus, Pencil, Archive, RotateCcw, X, Check } from 'lucide-react';
 import { api, colors, type Task } from './api';
 
@@ -117,6 +117,30 @@ export default function Tasks({
   refresh: () => Promise<void>;
   notify: (s: string) => void;
 }) {
+  const [directory, setDirectory] =
+    useState<Pick<import('../server/planning').Book, 'layout' | 'revision'>>();
+  useEffect(() => {
+    api<Pick<import('../server/planning').Book, 'layout' | 'revision'>>('/planner/layout')
+      .then(setDirectory)
+      .catch((e) => notify(e.message));
+  }, [notify]);
+  async function link(taskId: string, project: string) {
+    if (!directory) return;
+    const links = directory.layout.links.filter((l) => l.taskId !== taskId);
+    if (project) links.push({ taskId, project });
+    try {
+      const layout = { ...directory.layout, links };
+      const { revision } = await api<{ revision: number }>('/planner', 'PATCH', {
+        revision: directory.revision,
+        patch: { layout, put: [], remove: [] },
+      });
+      setDirectory({ ...directory, revision, layout });
+      await refresh();
+      notify(project ? '已关联，历史时间按项目汇总' : '已解除关联');
+    } catch (e) {
+      notify((e as Error).message);
+    }
+  }
   const [archived, setArchived] = useState(false),
     [editing, setEditing] = useState<Task | null | undefined>(undefined);
   const [busy, setBusy] = useState<string | null>(null);
@@ -166,6 +190,21 @@ export default function Tasks({
             <div className="task-copy">
               <h3>{task.title}</h3>
               <p>{task.note || '给这件事一点时间。'}</p>
+              {directory && directory.layout.projects.length > 0 && (
+                <select
+                  className="project-link"
+                  aria-label={'关联年表项目' + task.title}
+                  value={directory.layout.links.find((l) => l.taskId === task.id)?.project ?? ''}
+                  onChange={(e) => link(task.id, e.target.value)}
+                >
+                  <option value="">不关联年表项目</option>
+                  {directory.layout.projects.map((p) => (
+                    <option value={p.id} key={p.id}>
+                      {p.title}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
             <button
               className="icon-button"

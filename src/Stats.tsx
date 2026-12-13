@@ -291,6 +291,7 @@ export default function Stats({ todayDate }: { todayDate: string }) {
                 </strong>
               </div>
             </div>
+            {stats.planning && <PlanStats data={stats.planning} today={todayDate} />}
             <div className="stats-bottom">
               <section>
                 <div className="section-heading">
@@ -303,7 +304,10 @@ export default function Stats({ todayDate }: { todayDate: string }) {
                       <div>
                         <span className="task-color" style={{ background: d.color }} />
                         <strong>{d.title}</strong>
-                        <span>{minutes(d.seconds)}</span>
+                        <span>
+                          {minutes(d.seconds)}
+                          {d.reviewSeconds > 0 ? '（复习 ' + minutes(d.reviewSeconds) + '）' : ''}
+                        </span>
                       </div>
                       <div className="distribution-track">
                         <i
@@ -382,6 +386,7 @@ export default function Stats({ todayDate }: { todayDate: string }) {
                                   RUNNING: '进行中',
                                   PAUSED: '已暂停',
                                   EXPIRED: '未完成',
+                                  PENDING: '已返回转盘',
                                 } as Record<string, string>
                               )[h.status]
                             }
@@ -404,5 +409,64 @@ export default function Stats({ todayDate }: { todayDate: string }) {
         )
       )}
     </>
+  );
+}
+function PlanStats({ data, today }: { data: StatsData['planning']; today: string }) {
+  const rows = data.progress;
+  if (!rows.length && !data.deadlines.length) return null;
+  const done = rows.filter((r) => r.status === 'done').length;
+  const reviews = rows.filter((r) => r.review);
+  return (
+    <section className="plan-stats">
+      <h2>年表进度</h2>
+      <p>
+        完成 {done} / {rows.length} 份（{rows.length ? Math.round((done / rows.length) * 100) : 0}
+        %）　跳过 {rows.filter((r) => r.status === 'skip').length} 份　待补排{' '}
+        {rows.filter((r) => r.date < today && r.status === 'todo').length} 份
+      </p>
+      <p>
+        新学及其他 {minutes(data.studySeconds)}　复习 {minutes(data.reviewSeconds)}　复习完成{' '}
+        {reviews.filter((r) => r.status === 'done').length} / {reviews.length} 份
+      </p>
+      {data.deadlines.map((d, i) => (
+        <p key={i}>
+          {d.date}　{d.title}　
+          {d.date >= today
+            ? '还剩 ' + (Date.parse(d.date) - Date.parse(today)) / 86400000 + ' 天'
+            : '已截止'}
+        </p>
+      ))}
+      {[...new Set(rows.map((r) => r.projectKey))].map((key) => {
+        const items = rows.filter((r) => r.projectKey === key);
+        const total = items.reduce((s, e) => s + (e.units ?? 0), 0);
+        const completed = items.reduce((s, e) => s + (e.status === 'done' ? (e.units ?? 0) : 0), 0);
+        return (
+          <details key={key}>
+            <summary>
+              <span>{items[0].project}</span>
+              {total > 0 && (
+                <span>
+                  累计进度 {completed}/{total}
+                </span>
+              )}
+              <span>
+                完成 {items.filter((r) => r.status === 'done').length}/{items.length}
+              </span>
+              <span>剩余 {items.filter((r) => r.status === 'todo').length} 份</span>延期{' '}
+              {items.reduce((n, r) => n + r.delays, 0)} 次
+            </summary>
+            <ul>
+              {items.map((e) => (
+                <li key={e.id}>
+                  {e.date}　{e.title}　
+                  {e.delays ? '原定 ' + e.original + '，延期 ' + e.delays + ' 次　' : ''}
+                  {e.finished ? e.finished + ' 完成' : e.status === 'skip' ? '跳过' : '待办'}
+                </li>
+              ))}
+            </ul>
+          </details>
+        );
+      })}
+    </section>
   );
 }

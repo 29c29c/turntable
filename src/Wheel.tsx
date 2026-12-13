@@ -104,7 +104,7 @@ export default function Wheel({
       >
         {locked ? <LockKeyhole size={24} /> : <ArrowUpRight size={27} />}
         <strong>{spinning ? '转动中…' : locked ? '专注这一件' : '转个开始'}</strong>
-        <span>{spinning ? '好事即将发生' : locked ? '完成后再抽取' : '让随机替你决定'}</span>
+        <span>{spinning ? '好事即将发生' : locked ? '完成或返回' : '让随机替你决定'}</span>
       </button>
     </div>
   );

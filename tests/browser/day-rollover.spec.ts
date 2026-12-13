@@ -48,10 +48,11 @@ test('the wheel, header, default statistics and goals all switch at Beijing 04:0
     });
     await page.clock.install({ time: new Date('2027-01-01T03:50:00+08:00') });
     await page.goto(origin);
-    await expect(page).toHaveTitle('转个开始 · 今日任务转盘');
+    await expect(page).toHaveTitle('个人年表 · 转个开始');
     await page.getByLabel('用户名', { exact: true }).fill(username);
     await page.getByLabel('密码', { exact: true }).fill(fixturePassword);
-    await page.getByRole('button', { name: '进入我的今天' }).click();
+    await page.getByRole('button', { name: '进入个人年表' }).click();
+    await page.getByRole('button', { name: '转个开始', exact: true }).click();
     await expect(page.getByRole('button', { name: '完成这件事' })).toBeVisible();
     // The browser uses a different timezone; all business dates still come from the server.
     page.on('console', (message) => {
@@ -97,7 +98,7 @@ test('the wheel, header, default statistics and goals all switch at Beijing 04:0
     });
     expect(previous.status).toBe('EXPIRED');
     expect(previous.segments[0].endedAt?.toISOString()).toBe('2026-12-31T20:00:00.000Z');
-    await page.getByRole('button', { name: '我的今天', exact: true }).click();
+    await page.getByRole('button', { name: '转个开始', exact: true }).click();
     await expect(page.getByRole('button', { name: '完成这件事' })).toHaveCount(0);
     await expect(page.locator('.daily-goal')).toContainText('0/2 件');
     await page.locator('.yesterday summary').click();

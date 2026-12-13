@@ -53,7 +53,7 @@ export default function Auth({ onLogin }: { onLogin: (user: User) => void }) {
             先开始<span>一件就好。</span>
           </h1>
           <p>
-            不用再想先做哪一件。
+            在年表里排好计划和复习。
             <br />
             把选择交给转盘，把今天交给行动。
           </p>
@@ -128,7 +128,7 @@ export default function Auth({ onLogin }: { onLogin: (user: User) => void }) {
               </p>
             )}
             <button className="button primary wide" disabled={busy}>
-              {busy ? '稍等一下…' : register ? '创建账号' : '进入我的今天'}
+              {busy ? '稍等一下…' : register ? '创建账号' : '进入个人年表'}
               <ArrowUpRight size={18} />
             </button>
           </form>

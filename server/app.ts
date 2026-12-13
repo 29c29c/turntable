@@ -1,3 +1,4 @@
+import { plannerRoutes } from './planner.js';
 import Fastify, { type FastifyRequest, type FastifyReply } from 'fastify';
 import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
@@ -243,6 +244,12 @@ export async function buildApp(
     return { ok: true };
   });
 
+  plannerRoutes(app, domain);
+  app.post('/api/planner/:id/start', async (req) => {
+    const uid = req.currentUser!.id;
+    await domain.startEntry(uid, paramId(req));
+    return domain.today(uid);
+  });
   app.get('/api/tasks', async (req) =>
     db.task.findMany({ where: { userId: req.currentUser!.id }, orderBy: { createdAt: 'asc' } }),
   );
@@ -300,7 +307,7 @@ export async function buildApp(
   });
   app.post('/api/today/:id/:action', async (req) => {
     const params = z
-      .object({ id: z.string().uuid(), action: z.enum(['pause', 'resume', 'complete']) })
+      .object({ id: z.string().uuid(), action: z.enum(['pause', 'resume', 'complete', 'return']) })
       .parse(req.params);
     await domain.control(req.currentUser!.id, params.id, params.action);
     return domain.today(req.currentUser!.id);

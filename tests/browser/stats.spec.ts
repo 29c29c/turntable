@@ -68,10 +68,11 @@ test('statistics filter every section by day, reset to totals and drill down fro
       });
     }
     await page.goto('/');
-    await expect(page).toHaveTitle('转个开始 · 今日任务转盘');
+    await expect(page).toHaveTitle('个人年表 · 转个开始');
     await page.getByLabel('用户名', { exact: true }).fill(username);
     await page.getByLabel('密码', { exact: true }).fill(fixturePassword);
-    await page.getByRole('button', { name: '进入我的今天' }).click();
+    await page.getByRole('button', { name: '进入个人年表' }).click();
+    await page.getByRole('button', { name: '转个开始', exact: true }).click();
     await expect(page.getByRole('heading', { name: '今天，从哪件事开始？' })).toBeVisible();
     // Logged-out session probes return 401 by design; check console health in the authenticated flow.
     page.on('console', (message) => {

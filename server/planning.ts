@@ -1,0 +1,226 @@
+import { z } from 'zod';
+
+const id = z.string().regex(/^[a-zA-Z0-9-]{1,64}$/);
+export const iso = z
+  .string()
+  .date()
+  .min(10)
+  .refine((d) => d >= '2000-01-01' && d <= '2100-12-31', '请选择 2000 至 2100 年之间的日期');
+const name = z.string().trim().min(1, '名称不能为空').max(100);
+const rounds = z
+  .array(z.object({ days: z.number().int().positive().max(3650), label: name }))
+  .min(1)
+  .max(30);
+const project = z.object({
+  id,
+  title: name,
+  category: z.string().max(60),
+  color: z.string().regex(/^#[\da-f]{6}$/i),
+  wheel: z.boolean(),
+});
+const column = z.object({
+  id,
+  title: name,
+  type: z.enum(['task', 'note', 'stage', 'review']),
+  width: z.number().int().min(80).max(600),
+  hidden: z.boolean(),
+  project: id.optional(),
+  collapsed: z.boolean().optional(),
+});
+export const layoutSchema = z.object({
+  projects: z.array(project).max(1000),
+  columns: z.array(column).min(1).max(250),
+  deadlines: z.array(z.object({ id, date: iso, title: name, projects: z.array(id) })),
+  templates: z.array(z.object({ title: name, rounds })),
+  links: z.array(z.object({ taskId: z.string().uuid(), project: id })),
+});
+export const entrySchema = z.object({
+  id: z.string().uuid(),
+  column: id,
+  date: iso,
+  title: z.string().trim().min(1).max(4000),
+  project: id.optional(),
+  note: z.string().max(4000).optional(),
+  end: iso.optional(),
+  original: iso,
+  delays: z.number().int().nonnegative().optional(),
+  status: z.enum(['todo', 'done', 'skip']),
+  finished: iso.optional(),
+  locked: z.boolean().optional(),
+  wheel: z.boolean().optional(),
+  source: z.string().uuid().optional(),
+  rounds: rounds.optional(),
+  order: z.number().finite().optional(),
+  units: z.number().int().positive().optional(),
+});
+export const patchSchema = z.object({
+  layout: layoutSchema.optional(),
+  put: z.array(entrySchema).max(25000),
+  remove: z.array(z.string().uuid()).max(25000),
+});
+export type Layout = z.infer<typeof layoutSchema>;
+export type Column = Layout['columns'][number];
+export type Project = Layout['projects'][number];
+export type Entry = z.infer<typeof entrySchema>;
+export type Patch = z.infer<typeof patchSchema>;
+export type Book = { revision: number; layout: Layout; entries: Entry[] };
+export const emptyLayout = (): Layout => ({
+  columns: ['任务 1', '任务 2', '任务 3', '任务 4', '任务 5', '复习', '备注'].map((title, i) => ({
+    id: 'col-' + i,
+    title,
+    width: i === 6 ? 166 : 134,
+    type: i === 5 ? 'review' : i === 6 ? 'note' : 'task',
+    hidden: false,
+  })),
+  projects: [],
+  deadlines: [],
+  links: [],
+  templates: [],
+});
+export const byOrder = (a: Entry, b: Entry) =>
+  a.date.localeCompare(b.date) || (a.order ?? 0) - (b.order ?? 0) || a.id.localeCompare(b.id);
+export const addDays = (date: string, n: number) =>
+  new Date(Date.parse(date) + 86400000 * n).toISOString().slice(0, 10);
+export const distance = (a: string, b: string) => (Date.parse(b) - Date.parse(a)) / 86400000;
+export const isTask = (c: Column) => c.type === 'task' || c.type === 'review';
+export function projectOf(layout: Layout, e: Entry): Project {
+  const c = layout.columns.find(
+    (c) => c.id === (e.project?.startsWith('default-') ? e.project.slice(8) : e.column),
+  );
+  return (
+    layout.projects.find((p) => p.id === (e.project ?? c?.project)) ?? {
+      id: 'default-' + (c?.id ?? e.column),
+      title: c?.title ?? e.title,
+      category: '',
+      color: '#b7d2ad',
+      wheel: true,
+    }
+  );
+}
+export function inWheel(layout: Layout, e: Entry) {
+  return e.wheel ?? projectOf(layout, e).wheel;
+}
+export function changeDate(e: Entry, date: string): Entry {
+  return {
+    ...e,
+    date,
+    delays: (e.delays ?? 0) + Number(date > e.date),
+    ...(e.end ? { end: addDays(e.end, distance(e.date, date)) } : {}),
+  };
+}
+export function newEntry(title: string, date: string, column: string): Entry {
+  return {
+    id: crypto.randomUUID(),
+    date,
+    column,
+    title,
+    original: date,
+    status: 'todo',
+    order: Date.now(),
+  };
+}
+export function reviews(layout: Layout, e: Entry) {
+  const col = layout.columns.find((c) => c.type === 'review');
+  if (!e.rounds || !e.finished || !col) return [];
+  return e.rounds.map(({ days, label }, i) => ({
+    ...newEntry(label + ' · ' + e.title, addDays(e.finished!, days), col.id),
+    project: projectOf(layout, e).id,
+    source: e.id,
+    note: e.note,
+    order: Date.now() + i,
+  }));
+}
+export function applyPatch(book: Book, patch: Patch): Book {
+  const changed = new Set([...patch.remove, ...patch.put.map((e) => e.id)]);
+  return {
+    revision: book.revision + 1,
+    layout: patch.layout ?? book.layout,
+    entries: [...book.entries.filter((e) => !changed.has(e.id)), ...patch.put].sort(byOrder),
+  };
+}
+export function inverse(book: Book, patch: Patch): Patch {
+  const changed = new Set([...patch.remove, ...patch.put.map((e) => e.id)]);
+  const put = book.entries.filter((e) => changed.has(e.id));
+  for (const e of put) changed.delete(e.id);
+  return { put, remove: [...changed], layout: patch.layout ? book.layout : undefined };
+}
+
+export const scheduleSchema = z.object({
+  mode: z.enum(['shift', 'spread', 'capacity']),
+  start: iso,
+  end: iso,
+  ids: z.array(z.string().uuid()).min(1),
+  capacity: z.record(iso, z.number().int().min(0).max(100)),
+  amount: z
+    .object({
+      from: z.number().int().min(0),
+      to: z.number().int().max(10000000),
+      prefix: z.string().max(100),
+    })
+    .optional(),
+});
+export type Schedule = z.infer<typeof scheduleSchema>;
+export function schedule(entries: Entry[], input: Schedule, active?: string): Patch {
+  const { ids, mode, capacity, start, end, amount } = input;
+  const wanted = new Set(ids);
+  const movable = entries
+    .filter((e) => wanted.has(e.id) && !e.locked && e.id !== active && e.status === 'todo')
+    .sort(byOrder);
+  if (!movable.length) throw Error('请选择可移动的待办任务');
+  const put: Entry[] = [],
+    remove: string[] = [];
+  const groups = new Map<string, Entry[]>();
+  for (const e of movable) {
+    const group = groups.get(e.column) ?? [];
+    group.push(e);
+    groups.set(e.column, group);
+  }
+  if (mode === 'shift') {
+    const offset = distance(movable[0].date, start);
+    return { put: movable.map((e) => changeDate(e, addDays(e.date, offset))), remove };
+  }
+  const count = distance(start, end) + 1;
+  if (count < 1 || count > 3660) throw Error('请检查开始和截止日期，区间须在十年内');
+  const days = Array.from({ length: count }, (_, i) => addDays(start, i)).filter(
+    (d) => capacity[d] !== 0,
+  );
+  if (!days.length) throw Error('没有可用日期');
+  if (
+    amount &&
+    (groups.size > 1 ||
+      amount.to <= amount.from ||
+      mode !== 'spread' ||
+      movable.some((e) => e.rounds || e.source || e.note || e.project !== movable[0].project))
+  )
+    throw Error('累计模式仅支持同一列、同一项目且没有备注和复习关联的普通任务，请检查进度范围');
+  for (const group of groups.values()) {
+    const total = amount ? amount.to - amount.from : group.length;
+    let cursor = 0,
+      used = 0;
+    for (const [i, date] of days.entries()) {
+      const n =
+        mode === 'capacity'
+          ? (capacity[date] ?? 1)
+          : Math.ceil(((i + 1) * total) / days.length) - cursor;
+      if (amount && n > 0) {
+        const base = group[used] ?? {
+          ...group[0],
+          ...newEntry(group[0].title, date, group[0].column),
+        };
+        put.push({
+          ...changeDate(base, date),
+          units: n,
+          title: amount.prefix + (amount.from + cursor + n),
+        });
+        used++;
+        cursor += n;
+      } else if (!amount) {
+        for (let j = 0; j < n && cursor < total; j++)
+          put.push({ ...changeDate(group[cursor], date), order: cursor++ });
+      }
+    }
+    if (cursor < total) throw Error('还差 ' + (total - cursor) + ' 份容量，请增加双倍日或延长日期');
+    if (amount) remove.push(...group.slice(used).map((e) => e.id));
+  }
+  return { put, remove };
+}

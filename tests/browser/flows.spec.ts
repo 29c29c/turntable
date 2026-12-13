@@ -8,14 +8,15 @@ test('invite registration → tasks → equal random draw → pause/resume → c
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto('/');
-  await expect(page).toHaveTitle('转个开始 · 今日任务转盘');
+  await expect(page).toHaveTitle('个人年表 · 转个开始');
   await expect(page.getByRole('heading', { name: '今天，也从这里开始' })).toBeVisible();
   await page.getByLabel('用户名', { exact: true }).fill('browser_admin');
   await page.getByLabel('密码', { exact: true }).fill(fixturePassword);
-  await page.getByRole('button', { name: '进入我的今天' }).click();
+  await page.getByRole('button', { name: '进入个人年表' }).click();
+  await page.getByRole('button', { name: '转个开始', exact: true }).click();
   await expect(page.getByRole('heading', { name: '今天，从哪件事开始？' })).toBeVisible();
   const manage = page.getByRole('button', { name: '管理空间' });
-  if (testInfo.project.name === 'mobile') await page.getByLabel('账号菜单').click();
+  await page.getByLabel('账号菜单').click();
   await manage.click();
   await page.getByRole('button', { name: '生成邀请码', exact: true }).click();
   await page.getByRole('button', { name: '生成并查看' }).click();
@@ -45,6 +46,7 @@ test('invite registration → tasks → equal random draw → pause/resume → c
   await client.getByLabel('密码', { exact: true }).fill(fixturePassword);
   await client.getByLabel('邀请码', { exact: true }).fill(invite);
   await client.getByRole('button', { name: '创建账号' }).click();
+  await client.getByRole('button', { name: '转个开始', exact: true }).click();
   await expect(client.getByRole('heading', { name: '今天，从哪件事开始？' })).toBeVisible();
   await client.getByRole('button', { name: '长期任务库', exact: true }).click();
   for (const [title, note] of [
@@ -62,7 +64,7 @@ test('invite registration → tasks → equal random draw → pause/resume → c
     await client.getByRole('button', { name: '加入任务库', exact: true }).click();
     await expect(client.getByRole('dialog')).toHaveCount(0);
   }
-  await client.getByRole('button', { name: '我的今天', exact: true }).click();
+  await client.getByRole('button', { name: '转个开始', exact: true }).click();
   const selectionRequests: string[] = [];
   client.on('request', (request) => {
     if (request.method() === 'PUT' && request.url().includes('/api/today/selection'))
@@ -117,7 +119,8 @@ test('invite registration → tasks → equal random draw → pause/resume → c
   await otherPage.goto('http://127.0.0.1:3000/');
   await otherPage.getByLabel('用户名', { exact: true }).fill(username);
   await otherPage.getByLabel('密码', { exact: true }).fill(fixturePassword);
-  await otherPage.getByRole('button', { name: '进入我的今天' }).click();
+  await otherPage.getByRole('button', { name: '进入个人年表' }).click();
+  await otherPage.getByRole('button', { name: '转个开始', exact: true }).click();
   await expect(otherPage.locator('.today-row')).toHaveCount(4);
   expect(
     await client.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
@@ -157,7 +160,7 @@ test('invite registration → tasks → equal random draw → pause/resume → c
   await expect(
     client.getByText('暂时连接不上服务器，已暂停修改。计时以服务器记录为准，联网后自动同步。'),
   ).toBeVisible();
-  await client.getByRole('button', { name: '我的今天', exact: true }).click();
+  await client.getByRole('button', { name: '转个开始', exact: true }).click();
   await expect(client.getByRole('button', { name: '随机抽取今日任务' })).toBeDisabled();
   await context.setOffline(false);
   await expect(client.getByRole('button', { name: '随机抽取今日任务' })).toBeEnabled();

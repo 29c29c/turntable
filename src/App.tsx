@@ -1,10 +1,13 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
+  CalendarDays,
+  UserCircle,
+  Disc3,
+  Settings as Cog,
   Shuffle,
   CircleDashed,
   ListTodo,
   ChartNoAxesCombined,
-  Settings2,
   LogOut,
   ShieldCheck,
   ArrowUpRight,
@@ -39,12 +42,12 @@ import TaskSelection, { type SelectionChange } from './TaskSelection';
 import useDialogKeyboard from './useDialogKeyboard';
 const Stats = lazy(() => import('./Stats'));
 const Admin = lazy(() => import('./Admin'));
-type Page = 'today' | 'tasks' | 'stats' | 'settings' | 'admin';
+const Planner = lazy(() => import('./planner/Planner'));
+type Page = 'planner' | 'today' | 'tasks' | 'stats' | 'settings' | 'admin';
 const pages = [
-  { id: 'today', label: '我的今天', Icon: CircleDashed },
-  { id: 'tasks', label: '长期任务库', Icon: ListTodo },
+  { id: 'planner', label: '个人年表', Icon: CalendarDays },
+  { id: 'today', label: '转个开始', Icon: Disc3 },
   { id: 'stats', label: '小小进步', Icon: ChartNoAxesCombined },
-  { id: 'settings', label: '个人设置', Icon: Settings2 },
 ] as const;
 
 export default function App() {
@@ -52,7 +55,7 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null),
     [loading, setLoading] = useState(true),
     [bootError, setBootError] = useState('');
-  const [page, setPage] = useState<Page>('today'),
+  const [page, setPage] = useState<Page>(location.hash === '#today' ? 'today' : 'planner'),
     [today, setToday] = useState<Today | null>(null),
     [tasks, setTasks] = useState<Task[]>([]);
   const [toast, setToast] = useState(''),
@@ -84,8 +87,8 @@ export default function App() {
     setSpinning(false);
     setWheelSnapshot(null);
     setRotation(0);
-    if (!today.items.length) setShowSelection(true);
-  }, [today?.date]);
+    setShowSelection(!today.items.length && page === 'today');
+  }, [today?.date, page === 'today']);
   const refresh = useCallback(async () => {
     if (!user || user.mustChangePassword) return;
     const revision = ++generation.current;
@@ -133,7 +136,7 @@ export default function App() {
     };
   }, []);
   useEffect(() => {
-    if (user?.mustChangePassword) setPage('settings');
+    if (user?.mustChangePassword) navigate('settings');
     void refresh();
     const interval = setInterval(() => {
       if (!document.hidden && !mutationLock.current) void refresh();
@@ -200,7 +203,39 @@ export default function App() {
   const active = today?.items.find((i) => ['RUNNING', 'PAUSED'].includes(i.status));
   const pending = today?.items.filter((i) => i.status === 'PENDING') ?? [];
   const completed = today?.items.filter((i) => i.status === 'COMPLETED') ?? [];
-  const pool = today?.items.filter((i) => i.status !== 'COMPLETED') ?? [];
+  const groups = new Map<string, Item>();
+  for (const i of today?.items ?? [])
+    if (i.status !== 'COMPLETED' && (!groups.has(i.groupId) || i.id === active?.id))
+      groups.set(i.groupId, { ...i, title: i.groupTitle });
+  const pool = [...groups.values()];
+  const [nextGroup, setNextGroup] = useState('');
+  const next = pending.find((i) => i.groupId === nextGroup && i.planId);
+  function navigate(to: Page) {
+    window.history.replaceState(null, '', to === 'today' ? '#today' : location.pathname);
+    setPage(to);
+  }
+  function startEntry(id: string) {
+    void mutate(async () => {
+      const data = await api<Today>('/planner/' + id + '/start', 'POST');
+      applyToday(data);
+      setShowSelection(false);
+      setNextGroup('');
+      navigate('today');
+    });
+  }
+  async function exclude(id: string) {
+    await mutate(async () => {
+      const book = await api<import('../server/planning').Book>(
+        '/planner?from=' + todayDate + '&to=' + todayDate,
+      );
+      const e = book.entries.find((e) => e.id === id);
+      if (e)
+        await api('/planner', 'PATCH', {
+          revision: book.revision,
+          patch: { put: [{ ...e, wheel: false }], remove: [] },
+        });
+    });
+  }
   const wheelRotation =
     active && !spinning && pool.length
       ? (-(pool.findIndex((i) => i.id === active.id) + 0.5) * 360) / pool.length
@@ -250,6 +285,7 @@ export default function App() {
     }
   }
   async function draw() {
+    setNextGroup('');
     if (active || !pending.length || spinning || busy || showSelection) return;
     setWheelSnapshot(pool);
     await mutate(async () => {
@@ -261,7 +297,9 @@ export default function App() {
       });
       sessionStorage.removeItem(storageKey);
       applyToday(result.today);
-      const index = pool.findIndex((i) => i.id === result.item.id);
+      const index = pool.findIndex(
+        (i) => i.groupId === result.today.items.find((it) => it.id === result.item.id)?.groupId,
+      );
       const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       if (index >= 0 && pool.length > 1 && !reducedMotion) {
         setSpinning(true);
@@ -281,13 +319,14 @@ export default function App() {
       }
     });
   }
-  async function control(action: 'pause' | 'resume' | 'complete') {
+  async function control(action: 'pause' | 'resume' | 'complete' | 'return') {
     if (!active) return;
     await mutate(async () => {
       applyToday(await api<Today>(`/today/${active.id}/${action}`, 'POST'));
-      if (action === 'complete') {
+      setNextGroup(action === 'complete' ? active.groupId : '');
+      if (action === 'complete' || action === 'return') {
         sessionStorage.removeItem(`draw-${user!.id}-${today!.date}`);
-        notify('又完成了一件。小小一步，也很棒。');
+        notify(action === 'return' ? '已保留计时，回到转盘' : '已完成，进度已同步');
         setRotation(0);
       }
     });
@@ -298,7 +337,7 @@ export default function App() {
       setUser(null);
       setToday(null);
       setCsrf('');
-      setPage('today');
+      navigate('planner');
     } catch (e) {
       notify((e as Error).message);
     }
@@ -331,7 +370,7 @@ export default function App() {
         <Auth
           onLogin={(u) => {
             setUser(u);
-            setPage(u.mustChangePassword ? 'settings' : 'today');
+            navigate(u.mustChangePassword ? 'settings' : 'planner');
           }}
         />
         {toast && (
@@ -342,68 +381,62 @@ export default function App() {
       </>
     );
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <a className="brand" href="#today" onClick={() => setPage('today')}>
-          <span className="brand-mark">
-            <Shuffle size={19} />
-          </span>
-          转个开始<span className="brand-dot">.</span>
-        </a>
-        <span className="sidebar-caption">一点随机，一点行动。</span>
+    <div className={'system-shell ' + (page === 'planner' ? 'plan-mode' : '')}>
+      <header className="system-nav">
         <nav aria-label="主导航">
           {pages.map(({ id, label, Icon }) => (
             <button
               key={id}
               aria-label={label}
-              className={page === id ? 'active' : ''}
-              disabled={user.mustChangePassword && id !== 'settings'}
-              onClick={() => setPage(id)}
+              className={page === id || (page === 'tasks' && id === 'today') ? 'selected' : ''}
+              disabled={user.mustChangePassword}
+              onClick={() => navigate(id)}
             >
-              <Icon size={19} />
+              <Icon size={20} />
               {label}
-              {id === 'today' && today && (
-                <span className="nav-count" aria-hidden="true">
-                  {pool.length}
-                </span>
-              )}
             </button>
           ))}
         </nav>
-        <div className="sidebar-bottom">
-          <div className="sidebar-note">
-            <span>✳</span>
-            <p>
-              先开始，
-              <br />
-              给这件事 30 分钟。
-            </p>
-            <small>开始本身，就是进步。</small>
-          </div>
-          {user.role === 'ADMIN' && (
-            <button
-              className={`admin-link ${page === 'admin' ? 'active' : ''}`}
-              onClick={() => setPage('admin')}
-              disabled={user.mustChangePassword}
-            >
-              <ShieldCheck size={17} />
-              管理空间
-              <ArrowUpRight size={15} />
+        {active && page !== 'today' && (
+          <button className="live-clock" title={active.title} onClick={() => navigate('today')}>
+            <Clock3 size={15} />
+            {clock(elapsed)}
+          </button>
+        )}
+        <button
+          aria-label="个人设置"
+          className={page === 'settings' ? 'selected' : ''}
+          onClick={() => navigate('settings')}
+        >
+          <Cog size={19} />
+          <span>设置</span>
+        </button>
+        <details className="user-pop">
+          <summary aria-label="账号菜单">
+            <UserCircle size={23} />
+          </summary>
+          <div>
+            <strong>{user.username}</strong>
+            {user.role === 'ADMIN' && (
+              <button
+                disabled={user.mustChangePassword}
+                onClick={(e) => {
+                  e.currentTarget.closest('details')!.open = false;
+                  navigate('admin');
+                }}
+              >
+                <ShieldCheck size={16} />
+                管理空间
+              </button>
+            )}
+            <button onClick={logout}>
+              <LogOut size={16} />
+              退出登录
             </button>
-          )}
-          <div className="profile">
-            <span className="avatar">{user.username[0].toUpperCase()}</span>
-            <div>
-              <strong>{user.username}</strong>
-              <small>今天也慢慢来</small>
-            </div>
-            <button className="icon-button" aria-label="退出登录" onClick={logout}>
-              <LogOut size={17} />
-            </button>
           </div>
-        </div>
-      </aside>
-      <div className="workspace">
+        </details>
+      </header>
+      <div className="system-content">
         <header className="workspace-header">
           <span title="每天按北京时间凌晨 4 点换日">
             {new Intl.DateTimeFormat('zh-CN', {
@@ -427,40 +460,32 @@ export default function App() {
           </div>
         )}
         <main className="page-content">
-          <div className="mobile-account-row">
-            <span className="brand">
-              <span className="brand-mark">
-                <Shuffle size={17} />
-              </span>
-              转个开始<span className="brand-dot">.</span>
-            </span>
-            <details className="mobile-account">
-              <summary aria-label="账号菜单">
-                <span className="avatar">{user.username[0].toUpperCase()}</span>
-                <ChevronDown size={13} />
-              </summary>
-              <div>
-                <strong>{user.username}</strong>
-                {user.role === 'ADMIN' && (
-                  <button
-                    disabled={user.mustChangePassword}
-                    onClick={() => {
-                      setPage('admin');
-                      document.querySelector<HTMLDetailsElement>('.mobile-account')!.open = false;
-                    }}
-                  >
-                    <ShieldCheck size={15} />
-                    管理空间
-                  </button>
-                )}
-                <button onClick={logout}>
-                  <LogOut size={15} />
-                  退出登录
+          <Suspense fallback={<div className="loading-inline">正在打开…</div>}>
+            {page === 'planner' && today && (
+              <Planner
+                key={user.id}
+                today={today}
+                notify={notify}
+                refresh={refresh}
+                onStart={startEntry}
+              />
+            )}
+            {(page === 'today' || page === 'tasks') && (
+              <div className="wheel-tabs tabs">
+                <button
+                  className={page === 'today' ? 'selected' : ''}
+                  onClick={() => navigate('today')}
+                >
+                  我的今天
+                </button>
+                <button
+                  className={page === 'tasks' ? 'selected' : ''}
+                  onClick={() => navigate('tasks')}
+                >
+                  <ListTodo size={15} /> 长期任务库
                 </button>
               </div>
-            </details>
-          </div>
-          <Suspense fallback={<div className="loading-inline">正在打开…</div>}>
+            )}
             {page === 'today' && (
               <>
                 <div className="page-heading today-heading">
@@ -502,12 +527,20 @@ export default function App() {
                                   : '现在，只做这一件'}
                               </span>
                             </div>
+                            {active.planId && <small>{active.groupTitle}</small>}
                             <h2>{active.title}</h2>
                             {active.note && <p>{active.note}</p>}
                             <div className="timer" aria-label="当前任务已投入时间">
                               {clock(elapsed)}
                             </div>
                             <div className="focus-actions">
+                              <button
+                                className="button secondary"
+                                disabled={busy || offline}
+                                onClick={() => control('return')}
+                              >
+                                返回转盘
+                              </button>
                               <button
                                 className="button secondary"
                                 disabled={busy || offline}
@@ -555,7 +588,15 @@ export default function App() {
                                     ? `还有 ${pending.length} 件想做的事，抽一件开始吧。`
                                     : '先在右边勾选几件今天想做的事。'}
                                 </p>
-                                <span>每一件事，都有同样的机会。</span>
+                                <span>每个项目的抽取机会相同。</span>
+                                {next && (
+                                  <button
+                                    className="button secondary"
+                                    onClick={() => startEntry(next.planId!)}
+                                  >
+                                    继续下一份 · {next.title}
+                                  </button>
+                                )}
                               </>
                             )}
                           </div>
@@ -564,7 +605,7 @@ export default function App() {
                       <section className="today-list-section">
                         <div className="section-heading">
                           <h2>
-                            今天想做的事 <span>{pool.length}</span>
+                            今天想做的事 <span>{pending.length + Number(!!active)}</span>
                           </h2>
                           <button
                             className="icon-button"
@@ -574,7 +615,7 @@ export default function App() {
                             <Plus size={19} />
                           </button>
                         </div>
-                        <p className="muted list-intro">选得少一点也没关系，开始就好。</p>
+                        <p className="muted list-intro">今日计划自动加入，也可从长期任务库勾选。</p>
                         <div className="today-list">
                           {today.items
                             .filter((i) => i.status !== 'COMPLETED')
@@ -592,9 +633,11 @@ export default function App() {
                                   <small>
                                     {item.id === active?.id
                                       ? item.status === 'RUNNING'
-                                        ? '正在进行 · 完成后再抽'
-                                        : '已暂停 · 完成后再抽'
-                                      : item.note || '等一个随机的开始'}
+                                        ? '正在进行 · 可返回转盘'
+                                        : '已暂停 · 可返回转盘'
+                                      : item.planId
+                                        ? item.groupTitle
+                                        : item.note || '等一个随机的开始'}
                                   </small>
                                 </div>
                                 {item.id === active?.id ? (
@@ -604,7 +647,11 @@ export default function App() {
                                     className="icon-button remove-task"
                                     disabled={busy || offline}
                                     aria-label={`移出今日${item.title}`}
-                                    onClick={() => select(item.taskId, false)}
+                                    onClick={() =>
+                                      item.planId
+                                        ? exclude(item.planId)
+                                        : select(item.taskId!, false)
+                                    }
                                   >
                                     ×
                                   </button>
@@ -650,7 +697,7 @@ export default function App() {
                                 disabled={
                                   busy || offline || today.items.some((t) => t.taskId === i.taskId)
                                 }
-                                onClick={() => select(i.taskId, true)}
+                                onClick={() => select(i.taskId!, true)}
                               >
                                 {i.title}
                                 <Plus size={14} />
@@ -714,7 +761,7 @@ export default function App() {
                                 .join(' · ')
                             : '按自己的节奏就好'}
                         </strong>
-                        <button className="text-button" onClick={() => setPage('settings')}>
+                        <button className="text-button" onClick={() => navigate('settings')}>
                           {today.goalTasks === null && today.goalMinutes === null
                             ? '设置一个目标'
                             : '调整明日目标'}

@@ -1,16 +1,12 @@
+import { readLayout, entriesFor, groupOf, finishPlan, syncDay } from './planner.js';
+import { byOrder, projectOf, isTask } from './planning.js';
 import { randomInt } from 'node:crypto';
 import type { PrismaClient, Prisma, User } from '@prisma/client';
 import { dayKey, nextDayStart, previousDay } from './day.js';
 export { DAY_MS, dayKey, dayStart, nextDayStart, previousDay } from './day.js';
 
-export class AppError extends Error {
-  constructor(
-    public status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
+import { AppError } from './errors.js';
+export { AppError } from './errors.js';
 export const publicUser = (u: User) => ({
   id: u.id,
   username: u.username,
@@ -145,6 +141,8 @@ export class Domain {
   async today(userId: string) {
     return this.locked(userId, async (tx, now, user) => {
       const day = await this.ensureDay(tx, user, now);
+      const { layout, revision } = await readLayout(tx, userId);
+      await syncDay(tx, userId, day, layout);
       const items = await tx.dailyItem.findMany({
         where: { dayId: day.id, selected: true },
         include: itemInclude,
@@ -165,7 +163,8 @@ export class Domain {
         serverTime: now.toISOString(),
         goalTasks: day.goalTasks,
         goalMinutes: day.goalMinutes,
-        items: items.map((i) => serializeItem(i, now)),
+        plannerRevision: revision,
+        items: items.map((i) => ({ ...serializeItem(i, now), ...groupOf(i, layout) })),
         yesterday: yesterday.map((i) => serializeItem(i, now)),
       };
     });
@@ -232,10 +231,10 @@ export class Domain {
           })),
         });
       const selects = existing
-        .filter((item) => item.status === 'PENDING' && selected.has(item.taskId))
+        .filter((item) => item.status === 'PENDING' && selected.has(item.taskId!))
         .map((item) => item.id);
       const deselects = existing
-        .filter((item) => item.status === 'PENDING' && !selected.has(item.taskId))
+        .filter((item) => item.status === 'PENDING' && !selected.has(item.taskId!))
         .map((item) => item.id);
       if (selects.length)
         await tx.dailyItem.updateMany({ where: { id: { in: selects } }, data: { selected: true } });
@@ -247,6 +246,40 @@ export class Domain {
     });
   }
 
+  async startEntry(userId: string, id: string) {
+    return this.locked(userId, async (tx, now, user) => {
+      const day = await this.ensureDay(tx, user, now);
+      const { layout } = await readLayout(tx, userId);
+      const entry = (await entriesFor(tx, userId, day.date)).find((e) => e.id === id);
+      if (
+        !entry ||
+        entry.status !== 'todo' ||
+        !layout.columns.some((c) => c.id === entry.column && isTask(c))
+      )
+        throw new AppError(409, '只能开始今天的待办');
+      const active = await tx.dailyItem.findFirst({
+        where: { dayId: day.id, status: { in: ['RUNNING', 'PAUSED'] } },
+      });
+      if (active?.planId === id) return;
+      if (active) throw new AppError(409, '请先结束当前计时或返回转盘');
+      const project = projectOf(layout, entry);
+      const data = {
+        title: entry.title,
+        note: entry.note ?? '',
+        color: project.color,
+        selected: true,
+        status: 'RUNNING',
+        review: !!entry.source,
+        projectKey: project.id,
+      };
+      const item = await tx.dailyItem.upsert({
+        where: { dayId_planId: { dayId: day.id, planId: id } },
+        create: { ...data, dayId: day.id, planId: id },
+        update: data,
+      });
+      await this.startSegment(tx, item.id, day.date, user.timerCapMinutes, now);
+    });
+  }
   async draw(userId: string, key: string) {
     return this.locked(userId, async (tx, now, user) => {
       const old = await tx.operation.findUnique({ where: { userId_key: { userId, key } } });
@@ -267,12 +300,24 @@ export class Domain {
       ) {
         throw new AppError(409, '先完成当前任务，再抽下一件事');
       }
+      const { layout } = await readLayout(tx, userId);
+      await syncDay(tx, userId, day, layout);
       const pool = await tx.dailyItem.findMany({
         where: { dayId: day.id, selected: true, status: 'PENDING' },
         orderBy: { id: 'asc' },
       });
       if (!pool.length) throw new AppError(409, '先勾选今天想做的任务');
-      const item = pool[randomInt(pool.length)];
+      const order = new Map(
+        (await entriesFor(tx, userId, day.date)).sort(byOrder).map((e, i) => [e.id, i]),
+      );
+      const groups = new Map<string, (typeof pool)[number]>();
+      for (const candidate of pool.sort(
+        (a, b) => (order.get(a.planId!) ?? Infinity) - (order.get(b.planId!) ?? Infinity),
+      )) {
+        const { groupId } = groupOf(candidate, layout);
+        if (!groups.has(groupId)) groups.set(groupId, candidate);
+      }
+      const item = [...groups.values()][randomInt(groups.size)];
       await tx.dailyItem.update({ where: { id: item.id }, data: { status: 'RUNNING' } });
       await this.startSegment(tx, item.id, day.date, user.timerCapMinutes, now);
       await tx.operation.create({ data: { userId, key, kind: 'DRAW', resultId: item.id } });
@@ -293,7 +338,11 @@ export class Domain {
     });
   }
 
-  async control(userId: string, itemId: string, action: 'pause' | 'resume' | 'complete') {
+  async control(
+    userId: string,
+    itemId: string,
+    action: 'pause' | 'resume' | 'complete' | 'return',
+  ) {
     return this.locked(userId, async (tx, now, user) => {
       const item = await tx.dailyItem.findFirst({
         where: { id: itemId, day: { userId } },
@@ -315,8 +364,12 @@ export class Domain {
         data:
           action === 'complete'
             ? { status: 'COMPLETED', completedAt: now }
-            : { status: action === 'pause' ? 'PAUSED' : 'RUNNING' },
+            : {
+                status: action === 'return' ? 'PENDING' : action === 'pause' ? 'PAUSED' : 'RUNNING',
+              },
       });
+      if (action === 'complete' && item.planId)
+        await finishPlan(tx, userId, item.planId, item.day.date);
       return serializeItem(
         await tx.dailyItem.findUniqueOrThrow({ where: { id: itemId }, include: itemInclude }),
         now,
@@ -388,25 +441,56 @@ export class Domain {
         }
         return count;
       };
+      const { layout } = await readLayout(tx, userId);
+      const planned = (await entriesFor(tx, userId, { startsWith: prefix })).filter((e) =>
+        layout.columns.some((c) => c.id === e.column && isTask(c)),
+      );
+      const progress = planned.sort(byOrder).map((e) => ({
+        id: e.id,
+        title: e.title,
+        date: e.date,
+        original: e.original,
+        finished: e.finished,
+        status: e.status,
+        review: !!e.source,
+        units: e.units,
+        delays: e.delays ?? 0,
+        project: projectOf(layout, e).title,
+        projectKey: projectOf(layout, e).id,
+      }));
+      let studySeconds = 0,
+        reviewSeconds = 0;
       const distribution = new Map<
         string,
-        { taskId: string; title: string; color: string; seconds: number; completed: number }
+        {
+          taskId: string;
+          title: string;
+          color: string;
+          seconds: number;
+          completed: number;
+          reviewSeconds: number;
+        }
       >();
       const history = [];
       for (const day of days.filter((d) => d.date.startsWith(prefix))) {
         for (const item of day.items) {
           const seconds = elapsedSeconds(item, now);
           if (seconds || item.status === 'COMPLETED') {
-            const aggregate = distribution.get(item.taskId) ?? {
-              taskId: item.taskId,
-              title: item.title,
-              color: item.color,
+            const { groupId, groupTitle, color } = groupOf(item, layout);
+            if (item.review) reviewSeconds += seconds;
+            else studySeconds += seconds;
+            const aggregate = distribution.get(groupId) ?? {
+              taskId: groupId,
+              title: groupTitle,
+              color,
               seconds: 0,
+              reviewSeconds: 0,
               completed: 0,
             };
             aggregate.seconds += seconds;
+            if (item.review) aggregate.reviewSeconds += seconds;
             aggregate.completed += Number(item.status === 'COMPLETED');
-            distribution.set(item.taskId, aggregate);
+            distribution.set(groupId, aggregate);
           }
           // Sum actual focus time across segments; pauses never count toward the threshold.
           if (seconds > 60)
@@ -436,6 +520,12 @@ export class Domain {
           achievedDays: goalDays.filter((r) => r.achieved).length,
           activeStreak: streak('completed'),
           goalStreak: streak('achieved'),
+        },
+        planning: {
+          progress,
+          studySeconds,
+          reviewSeconds,
+          deadlines: layout.deadlines.filter((d) => d.date.startsWith(prefix)),
         },
         distribution: [...distribution.values()].sort((a, b) => b.seconds - a.seconds),
         history: history.sort((a, b) => b.date.localeCompare(a.date)),

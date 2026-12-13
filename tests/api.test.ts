@@ -765,3 +765,132 @@ test('permanent deletion cascades all user records and rejects stale sessions', 
   assert.equal(audit.action, 'USER_PERMANENTLY_DELETED');
   assert.equal(Object.keys(audit).length, 3);
 });
+
+import {
+  newEntry,
+  emptyLayout,
+  addDays,
+  schedule,
+  applyPatch,
+  inverse,
+} from '../server/planning.js';
+import { parseTable, inferStep, fillValue } from '../src/planner/sheet.js';
+test('planner import helpers keep blanks, quoted lines and numeric codes intact', () => {
+  assert.deepEqual(parseTable('练习01\t"笔记\n两行"\r\n\t\r\n练习03\t4\n'), [
+    ['练习01', '笔记\n两行'],
+    ['', ''],
+    ['练习03', '4'],
+  ]);
+  assert.equal(inferStep('阅读02', '阅读04'), 2);
+  assert.equal(fillValue('阅读02', 2, 2), '阅读06');
+  assert.equal(inferStep('编号2.1.6'), 0);
+  assert.equal(inferStep('210106试题'), 0);
+});
+test('shifting, distributing, rest dates, double days, cumulative and undo across years', () => {
+  const entries = Array.from({ length: 6 }, (_, i) =>
+    newEntry('阅读' + (i + 1), addDays('2026-12-29', i), 'col-0'),
+  );
+  const ids = entries.map((e) => e.id);
+  const base = { ids, start: '2026-12-30', end: '2027-01-03', capacity: {} };
+  const spread = schedule(entries, { ...base, mode: 'spread' });
+  assert.deepEqual(
+    spread.put.map((e) => e.date),
+    ['2026-12-30', '2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03'],
+  );
+  const custom = schedule(entries, { ...base, mode: 'capacity', capacity: { '2027-01-01': 2 } });
+  assert.deepEqual(
+    custom.put.slice(2, 4).map((e) => e.date),
+    ['2027-01-01', '2027-01-01'],
+  );
+  assert.throws(() => schedule(entries, { ...base, mode: 'capacity' }), /容量/);
+  const cumulative = schedule(entries, {
+    ...base,
+    mode: 'spread',
+    capacity: { '2026-12-31': 0 },
+    amount: { prefix: '页', from: 40, to: 100 },
+  });
+  assert.deepEqual(
+    cumulative.put.map((e) => e.title),
+    ['页55', '页70', '页85', '页100'],
+  );
+  const book = { revision: 0, layout: emptyLayout(), entries };
+  assert.deepEqual(
+    applyPatch(applyPatch(book, cumulative), inverse(book, cumulative)).entries,
+    entries,
+  );
+  entries[1].locked = true;
+  entries[2].status = 'skip';
+  entries[3].status = 'done';
+  const shifted = schedule(entries, { ...base, mode: 'shift' }, entries[4].id);
+  assert.deepEqual(
+    shifted.put.map((e) => e.date),
+    ['2026-12-30', '2027-01-04'],
+  );
+});
+test('planner projects, partial work, timing, automatic reviews and reversible legacy links', async () => {
+  const first = (await call(user, 'GET', '/planner')).json();
+  assert.equal(first.entries.length, 0);
+  const date = dayKey(now);
+  const legacy = await task('原任务');
+  const project = {
+    id: randomUUID(),
+    title: '项目甲',
+    color: '#b7cdaa',
+    wheel: true,
+    category: '学习',
+  };
+  const layout = emptyLayout();
+  layout.projects.push(project);
+  layout.columns[0].project = project.id;
+  layout.links.push({ taskId: legacy.id, project: project.id });
+  const a = {
+    ...newEntry('第一份', date, 'col-0'),
+    order: 1,
+    rounds: [3, 7, 14].map((days) => ({ days, label: '复习' })),
+  };
+  const b = { ...newEntry('第二份', date, 'col-0'), order: 2 };
+  const write = (revision: number, put: unknown[], remove: string[] = []) =>
+    call(user, 'PATCH', '/planner', { revision, patch: { layout, put, remove } });
+  const created = await write(0, [a, b]);
+  assert.equal(created.statusCode, 200, created.body);
+  assert.equal((await write(0, [])).statusCode, 409);
+  assert.equal((await call(admin, 'GET', '/planner')).json().entries.length, 0);
+  assert.equal((await call(admin, 'POST', '/planner/' + b.id + '/start')).statusCode, 409);
+  await select(legacy.id);
+  const items = (await call(user, 'GET', '/today')).json().items;
+  assert.equal(items.length, 3);
+  assert.equal(new Set(items.map((i: any) => i.groupId)).size, 1);
+  const drawn = (await draw()).json().item;
+  assert.equal(drawn.planId, a.id);
+  assert.equal((await write(1, [], [a.id])).statusCode, 409);
+  now = new Date(now.getTime() + 70_000);
+  await call(user, 'POST', '/today/' + drawn.id + '/return');
+  const restart = await call(user, 'POST', '/planner/' + a.id + '/start');
+  assert.equal(restart.statusCode, 200);
+  now = new Date(now.getTime() + 10_000);
+  await call(user, 'POST', '/today/' + drawn.id + '/complete');
+  await call(user, 'POST', '/today/' + drawn.id + '/complete');
+  const plan = (await call(user, 'GET', '/planner')).json();
+  assert.equal(plan.revision, 2);
+  assert.deepEqual(
+    plan.entries
+      .filter((e: any) => e.source === a.id)
+      .map((e: any) => e.date)
+      .sort(),
+    ['2026-10-16', '2026-10-20', '2026-10-27'],
+  );
+  assert.equal((await write(2, [{ ...b, status: 'done' }])).statusCode, 200);
+  const old = (await draw()).json().item;
+  assert.equal(old.taskId, legacy.id);
+  now = new Date(now.getTime() + 35_000);
+  await call(user, 'POST', '/today/' + old.id + '/complete');
+  const stats = async () => (await call(user, 'GET', '/stats?year=2026')).json();
+  assert.equal((await stats()).distribution[0].seconds, 115);
+  assert.equal((await stats()).totals.completed, 3);
+  layout.links = [];
+  await write(3, []);
+  assert.equal((await stats()).distribution.length, 2);
+  assert.equal((await stats()).totals.seconds, 115);
+  now = new Date('2026-10-16T04:01:00+08:00');
+  assert.equal((await call(user, 'GET', '/today')).json().items[0].review, true);
+});

@@ -18,8 +18,11 @@ export interface Task {
   archived: boolean;
 }
 export interface Item {
+  planId: string | null;
+  groupId: string;
+  groupTitle: string;
   id: string;
-  taskId: string;
+  taskId: string | null;
   title: string;
   note: string;
   color: string;
@@ -28,6 +31,7 @@ export interface Item {
   runningDeadline: string | null;
 }
 export interface Today {
+  plannerRevision: number;
   date: string;
   serverTime: string;
   goalTasks: number | null;
@@ -36,6 +40,24 @@ export interface Today {
   yesterday: Item[];
 }
 export interface Stats {
+  planning: {
+    studySeconds: number;
+    reviewSeconds: number;
+    deadlines: { date: string; title: string; projects: string[] }[];
+    progress: {
+      id: string;
+      title: string;
+      date: string;
+      original: string;
+      finished?: string;
+      status: string;
+      review: boolean;
+      units?: number;
+      delays: number;
+      project: string;
+      projectKey: string;
+    }[];
+  };
   year: number;
   month: number | null;
   day: number | null;
@@ -59,6 +81,7 @@ export interface Stats {
     achieved: boolean;
   }[];
   distribution: {
+    reviewSeconds: number;
     taskId: string;
     title: string;
     color: string;

@@ -1,0 +1,1240 @@
+import {
+  useEffect,
+  useState,
+  useRef,
+  useMemo,
+  useLayoutEffect,
+  memo,
+  type KeyboardEvent,
+} from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  ChevronDown,
+  Undo2,
+  Redo2,
+  Plus,
+  MoreHorizontal,
+  RefreshCw,
+  Flag,
+  Check,
+  Minus,
+  CheckCircle2,
+  Lock,
+  X,
+  Play,
+  Search,
+  ListChecks,
+  Sheet,
+  Clock3,
+} from 'lucide-react';
+import {
+  addDays,
+  distance,
+  isTask,
+  newEntry,
+  changeDate,
+  projectOf,
+  inWheel,
+  type Book,
+  type Column,
+  type Entry,
+  type Patch,
+} from '../../server/planning';
+import { type Today } from '../api';
+import { entryIndex, parseTable, quote, exportSheet, fillValue, inferStep } from './sheet';
+import { useBook } from './useBook';
+import { FillPanel, SchedulePanel, Structure, ReviewPanel, ProjectSelect } from './Tools';
+type Props = {
+  today: Today;
+  refresh: () => Promise<void>;
+  notify: (s: string) => void;
+  onStart: (id: string) => void;
+};
+type Point = { date: string; col: number };
+const height = 42;
+const panelTitles = {
+  fill: '批量填充',
+  move: '调整排期',
+  review: '安排复习',
+  insert: '插入',
+  columns: '管理列',
+  project: '项目管理',
+  ddl: '截止日期',
+  detail: '任务详情',
+  find: '搜索',
+  backlog: '待补排',
+  more: '更多操作',
+};
+type Panel = keyof typeof panelTitles;
+const short = (s: string) => s.slice(5).replace('-', '/');
+const days = '日一二三四五六';
+function week(d: string) {
+  const date = new Date(d),
+    n = date.getUTCDay() || 7;
+  const thursday = addDays(d, 4 - n);
+  return 'W' + (Math.floor(distance(thursday.slice(0, 4) + '-01-01', thursday) / 7) + 1);
+}
+export default memo(function Planner(props: Props) {
+  const state = useBook(props.today.date, props.today.plannerRevision, props.notify, props.refresh);
+  if (!state.book)
+    return (
+      <div className="loading-inline">
+        {state.error ? (
+          <button onClick={state.load}>重新加载 · {state.error}</button>
+        ) : (
+          '正在打开年表…'
+        )}
+      </div>
+    );
+  return <Grid {...props} {...state} book={state.book} />;
+});
+function Grid({
+  today,
+  book,
+  save,
+  saving,
+  error,
+  load,
+  canUndo,
+  canRedo,
+  notify,
+  onStart,
+}: Props & ReturnType<typeof useBook> & { book: Book }) {
+  const { layout, entries } = book,
+    now = today.date;
+  const active = today.items.find((i) => i.status === 'RUNNING' || i.status === 'PAUSED')?.planId;
+  const [focus, setFocus] = useState(now),
+    [year, setYear] = useState(+now.slice(0, 4));
+  const [a, setA] = useState<Point>({ date: now, col: 0 }),
+    [b, setB] = useState(a);
+  const [panel, setPanel] = useState<Panel>(),
+    [query, setQuery] = useState(''),
+    [picked, setPicked] = useState<string[]>([]);
+  const [list, setList] = useState(() => matchMedia('(max-width:700px)').matches);
+  const [edit, setEdit] = useState<{ point: Point; text: string; entry?: Entry }>();
+  const editorClosed = useRef(true);
+  const grid = useRef<HTMLDivElement>(null),
+    drag = useRef<'' | 'select' | 'fill' | 'move'>(''),
+    dragOrigin = useRef<Point>(a),
+    dragEnd = useRef<Point>(a);
+  const [target, setTarget] = useState<Point>();
+  const [scroll, setScroll] = useState(0),
+    [size, setSize] = useState(900);
+  const cut = useRef<{ text: string; entries: Entry[]; point: Point; cols: Column[] } | undefined>(
+    undefined,
+  );
+  const cols = useMemo(() => {
+    let folded = false;
+    return layout.columns.filter((c) => {
+      if (c.type === 'stage') {
+        folded = !!c.collapsed && !c.hidden;
+        return !c.hidden;
+      }
+      return !folded && !c.hidden;
+    });
+  }, [layout]);
+  const left = Math.min(a.col, b.col, cols.length - 1),
+    right = Math.min(Math.max(a.col, b.col), cols.length - 1);
+  const start = a.date < b.date ? a.date : b.date,
+    end = a.date > b.date ? a.date : b.date;
+  const column = cols[left] ?? layout.columns[0];
+  const index = useMemo(() => entryIndex(entries), [entries]);
+  const selected = useMemo(() => {
+    const chosen = new Set(cols.slice(left, right + 1).map((c) => c.id));
+    return entries.filter(
+      (e) => chosen.has(e.column) && e.date <= end && (e.end ?? e.date) >= start,
+    );
+  }, [entries, cols, left, right, start, end]);
+  const pending = entries.filter(
+    (e) =>
+      e.date < now &&
+      e.status === 'todo' &&
+      layout.columns.some((c) => c.id === e.column && isTask(c)),
+  );
+  const [backlog, setBacklog] = useState(false);
+  const [single, setSingle] = useState<string>();
+  const tasks = single
+    ? entries.filter((e) => e.id === single)
+    : backlog
+      ? pending.filter((e) => picked.includes(e.id))
+      : selected;
+  const rows = useMemo(() => {
+    const first = addDays(year + '-01-01', year === 2000 ? 0 : -366),
+      last = addDays(year + '-12-31', year === 2100 ? 0 : 366);
+    return Array.from({ length: distance(first, last) + 1 }, (_, i) => {
+      const date = addDays(first, i);
+      return [
+        { date, ddl: undefined as string | undefined },
+        ...layout.deadlines.filter((d) => d.date === date).map((d) => ({ date, ddl: d.title })),
+      ];
+    }).flat();
+  }, [year, layout.deadlines]);
+  const jump = useRef(now);
+  function go(date: string, col = 0) {
+    if (!date || date < '2000-01-01' || date > '2100-12-31') return;
+    jump.current = date;
+    setYear(+date.slice(0, 4));
+    setFocus(date);
+    select({ date, col });
+    setList(false);
+  }
+  function select(p: Point, extend = false) {
+    if (!extend) setA(p);
+    setB(p);
+    setBacklog(false);
+    setSingle(undefined);
+  }
+  function show(p: Panel) {
+    setPanel(panel === p ? undefined : p);
+    setBacklog(false);
+    setSingle(undefined);
+    if (p === 'backlog') setPicked([]);
+  }
+  function visible(p: Point) {
+    const el = grid.current;
+    if (!el || !cols[p.col]) return;
+    const i = rows.findIndex((r) => r.date === p.date);
+    if (i < 0) {
+      go(p.date, p.col);
+      return;
+    }
+    if (el.scrollTop > i * height) el.scrollTop = i * height;
+    if (el.scrollTop + el.clientHeight < (i + 2) * height)
+      el.scrollTop = (i + 2) * height - el.clientHeight;
+    const x = cols.slice(0, p.col).reduce((n, c) => n + c.width, 0);
+    if (el.scrollLeft > x) el.scrollLeft = x;
+    else if (x + cols[p.col].width > el.scrollLeft + el.clientWidth - 200)
+      el.scrollLeft = x + cols[p.col].width - el.clientWidth + 200;
+  }
+  useLayoutEffect(() => {
+    if (!grid.current || list || !jump.current) return;
+    const i = rows.findIndex((r) => r.date === jump.current);
+    if (i < 0) return;
+    grid.current.scrollTop = Math.max(0, i - 3) * height;
+    setScroll(grid.current.scrollTop);
+    visible(b);
+    jump.current = '';
+  }, [year, rows, b, list]);
+  useLayoutEffect(() => {
+    if (!grid.current) return;
+    const el = grid.current;
+    const watcher = new ResizeObserver(() => setSize(el.clientHeight));
+    watcher.observe(el);
+    return () => watcher.disconnect();
+  }, [list]);
+  useEffect(() => {
+    if (a.col >= cols.length || b.col >= cols.length) select({ date: start, col: 0 });
+  }, [cols.length]);
+  useEffect(() => {
+    go(now);
+    if (matchMedia('(max-width:700px)').matches) setList(true);
+  }, [now]);
+  function commit(patch: Patch) {
+    setPanel(undefined);
+    setBacklog(false);
+    setSingle(undefined);
+    void save(patch);
+  }
+  const context = { layout, save: commit, date: start, column, selected: tasks, notify, entries };
+  function put(data: Entry[]) {
+    commit({ put: data, remove: [] });
+  }
+  function updateColumn(c: Column, values: Partial<Column>) {
+    void save({
+      layout: {
+        ...layout,
+        columns: layout.columns.map((k) => (k.id === c.id ? { ...k, ...values } : k)),
+      },
+      put: [],
+      remove: [],
+    });
+  }
+  function remove(items: Entry[]) {
+    if (!items.length) return;
+    if (
+      (items.length > 1 || items.some((e) => e.locked || e.status === 'done' || e.source)) &&
+      !confirm('确认清空所选 ' + items.length + ' 项？')
+    )
+      return;
+    commit({ put: [], remove: items.map((e) => e.id) });
+  }
+  function begin(p: Point, text?: string, entry?: Entry) {
+    const cell = index.get(p.date + ':' + cols[p.col]?.id) ?? [];
+    if (!entry && cell.length > 1) {
+      setPanel('detail');
+      return;
+    }
+    const item = entry ?? (cell.length === 1 ? cell[0] : undefined);
+    editorClosed.current = false;
+    setEdit({ point: p, text: text ?? item?.title ?? '', entry: item });
+  }
+  function finish() {
+    if (!edit || editorClosed.current) return;
+    editorClosed.current = true;
+    const { point, entry } = edit;
+    const text = edit.text.trim();
+    setEdit(undefined);
+    if (entry && text === entry.title) return;
+    if (text)
+      put([entry ? { ...entry, title: text } : newEntry(text, point.date, cols[point.col].id)]);
+    else if (entry) remove([entry]);
+  }
+  function status(items: Entry[], status: Entry['status']) {
+    const sources = new Set(
+      items.filter((e) => e.status === 'done' && status !== 'done').map((e) => e.id),
+    );
+    const future = entries.filter(
+      (e) => e.source && sources.has(e.source) && e.status === 'todo' && !e.locked,
+    );
+    if (
+      future.length &&
+      !confirm('恢复或跳过原任务后，将取消尚未完成的 ' + future.length + ' 份复习。继续吗？')
+    )
+      return;
+    const next = items.filter((e) => layout.columns.some((c) => c.id === e.column && isTask(c)));
+    if (!next.length) return notify('请先选择任务');
+    const cancel = new Set(future.map((e) => e.id));
+    commit({
+      put: next.filter((e) => !cancel.has(e.id)).map((e) => ({ ...e, status })),
+      remove: [...cancel],
+    });
+  }
+  function copy() {
+    return Array.from({ length: distance(start, end) + 1 }, (_, i) =>
+      cols
+        .slice(left, right + 1)
+        .map((c) =>
+          quote((index.get(addDays(start, i) + ':' + c.id) ?? []).map((e) => e.title).join('\n')),
+        )
+        .join('\t'),
+    ).join('\n');
+  }
+  function move(items: Entry[], origin: Point, to: Point, source = cols) {
+    if (items.some((e) => e.locked || e.status !== 'todo' || e.id === active))
+      return notify('选区包含已锁定、已处理或正在计时的任务');
+    const delta = distance(origin.date, to.date);
+    const result: Entry[] = [];
+    for (const e of items) {
+      const col = cols[source.findIndex((c) => c.id === e.column) + to.col - origin.col];
+      if (!col) return notify('目标超出可见列');
+      if (col.type !== source.find((c) => c.id === e.column)?.type)
+        return notify('请在同类列之间移动');
+      result.push({
+        ...changeDate(e, addDays(e.date, delta)),
+        column: col.id,
+        project: e.project ?? layout.columns.find((k) => k.id === e.column)?.project,
+      });
+    }
+    if (
+      result.some((e) => index.get(e.date + ':' + e.column)?.some((k) => !items.includes(k))) &&
+      !confirm('目标位置已有内容，是否追加？')
+    )
+      return;
+    put(result);
+  }
+  function paste(text: string) {
+    if (cut.current?.text === text) {
+      const c = cut.current;
+      cut.current = undefined;
+      if (c.entries.some((e) => !entries.includes(e))) return notify('剪切内容已变化，请重新选择');
+      return move(c.entries, c.point, { date: start, col: left }, c.cols);
+    }
+    const table = parseTable(text);
+    const more: Column[] = [],
+      items: Entry[] = [];
+    let conflict = false;
+    if (table.length > 25000 || table.some((r) => r.length > 250)) return notify('请分段粘贴');
+    table.forEach((r, i) =>
+      r.forEach((title, j) => {
+        if (!title.trim()) return;
+        const date = addDays(start, i);
+        while (left + j >= cols.length + more.length)
+          more.push({
+            id: crypto.randomUUID(),
+            type: 'task',
+            width: 134,
+            title: '任务 ' + (cols.length + more.length + 1),
+            hidden: false,
+          });
+        const c = cols[left + j] ?? more[left + j - cols.length];
+        const old = index.get(date + ':' + c.id);
+        if (old?.length) conflict = true;
+        items.push(newEntry(title, date, c.id));
+      }),
+    );
+    if (!items.length) return;
+    if (conflict && !confirm('部分位置已有内容。是否保留原项并追加粘贴的任务？')) return;
+    commit({
+      put: items,
+      remove: [],
+      layout: more.length ? { ...layout, columns: [...layout.columns, ...more] } : undefined,
+    });
+  }
+  function fill(date: string) {
+    if (date <= end) return;
+    const items: Entry[] = [];
+    for (const c of cols.slice(left, right + 1)) {
+      const originals = selected.filter((e) => e.column === c.id);
+      if (!originals.length) continue;
+      const step = inferStep(originals[0].title, originals[1]?.title);
+      for (let i = 1; i <= distance(end, date); i++) {
+        const d = addDays(end, i),
+          base = originals[(i - 1) % originals.length];
+        if (index.has(d + ':' + c.id)) continue;
+        const title = step ? fillValue(originals.at(-1)!.title, i, step) : base.title;
+        items.push({ ...newEntry(title, d, c.id), project: base.project });
+      }
+    }
+    if (items.length) {
+      put(items);
+      setA({ date: start, col: left });
+      setB({ date, col: right });
+    }
+  }
+  useEffect(() => {
+    function release() {
+      const kind = drag.current;
+      drag.current = '';
+      setTarget(undefined);
+      if (kind === 'fill') fill(dragEnd.current.date);
+      if (kind === 'move') move(selected, dragOrigin.current, dragEnd.current);
+    }
+    window.addEventListener('mouseup', release);
+    return () => window.removeEventListener('mouseup', release);
+  });
+  function keyboard(e: KeyboardEvent) {
+    if (e.nativeEvent.isComposing) return;
+    const key = e.key;
+    const command = e.metaKey || e.ctrlKey;
+    if (key === 'Escape') {
+      e.preventDefault();
+      editorClosed.current = true;
+      setEdit(undefined);
+      setPanel(undefined);
+      grid.current?.focus({ preventScroll: true });
+      return;
+    }
+    if (command && key.toLowerCase() === 'z' && !edit) {
+      e.preventDefault();
+      void save(undefined, e.shiftKey ? 'redo' : 'undo');
+      return;
+    }
+    if (command) return;
+    if (key === 'Enter' && e.shiftKey && edit) return;
+    if (edit && !['Enter', 'Tab'].includes(key)) return;
+    if (key === 'Delete' || key === 'Backspace') {
+      e.preventDefault();
+      remove(selected);
+      return;
+    }
+    if ((key === 'Enter' && !edit) || key === 'F2') {
+      e.preventDefault();
+      begin(b);
+      return;
+    }
+    if (['Enter', 'Tab', 'ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp'].includes(key)) {
+      e.preventDefault();
+      if (edit) finish();
+      const delta =
+        key === 'Tab'
+          ? e.shiftKey
+            ? -1
+            : 1
+          : key === 'ArrowRight'
+            ? 1
+            : key === 'ArrowLeft'
+              ? -1
+              : 0;
+      const p = {
+        date: addDays(b.date, delta ? 0 : key === 'ArrowUp' ? -1 : 1),
+        col: Math.min(cols.length - 1, Math.max(0, b.col + delta)),
+      };
+      select(p, e.shiftKey && key !== 'Tab');
+      visible(p);
+      grid.current?.focus({ preventScroll: true });
+      return;
+    }
+    if (key.length === 1 && !e.altKey) {
+      e.preventDefault();
+      begin(b, key);
+    }
+  }
+  useEffect(() => {
+    const undo = (e: globalThis.KeyboardEvent) => {
+      if (
+        e.defaultPrevented ||
+        e.key.toLowerCase() !== 'z' ||
+        !(e.metaKey || e.ctrlKey) ||
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement
+      )
+        return;
+      e.preventDefault();
+      void save(undefined, e.shiftKey ? 'redo' : 'undo');
+    };
+    document.addEventListener('keydown', undo);
+    return () => document.removeEventListener('keydown', undo);
+  }, [save]);
+  const first = Math.max(0, Math.floor(scroll / height) - 4);
+  const tableWidth =
+    (matchMedia('(max-width:700px)').matches ? 85 : 200) + cols.reduce((s, c) => s + c.width, 0);
+  const y = +focus.slice(0, 4),
+    month = +focus.slice(5, 7);
+  function jumpMonth(d: number) {
+    go(new Date(Date.UTC(y, month - 1 + d, 1)).toISOString().slice(0, 10));
+  }
+  function openEntry(e: Entry) {
+    const col = cols.findIndex((c) => c.id === e.column);
+    if (col < 0) return notify('请先在管理列中显示该列或展开分类');
+    go(e.date, col);
+    setPanel('detail');
+  }
+  function startTask(e: Entry) {
+    if (e.date !== now) return notify('请先将任务调整到今天');
+    onStart(e.id);
+  }
+  function taskDetail(e: Entry) {
+    const task = layout.columns.some((c) => c.id === e.column && isTask(c));
+    const parent = entries.find((k) => k.id === e.source);
+    return (
+      <div key={e.id} className="entry-info">
+        <strong>{e.title}</strong>
+        <small>
+          {e.date}　{projectOf(layout, e).title}　
+          {e.status === 'done' ? '已完成' : e.status === 'skip' ? '跳过' : '待办'}
+        </small>
+        {!!e.delays && (
+          <small>
+            原定 {e.original} · 延期 {e.delays} 次
+          </small>
+        )}
+        {parent && (
+          <button className="link" onClick={() => openEntry(parent)}>
+            原任务 · {parent.title}
+          </button>
+        )}
+        {e.rounds && <small>复习间隔 {e.rounds.map((r) => r.days).join(' / ')} 天</small>}
+        {entries
+          .filter((k) => k.source === e.id)
+          .map((k) => (
+            <button className="link" key={k.id} onClick={() => openEntry(k)}>
+              {k.date}　{k.status === 'done' ? '✓ ' : ''}
+              {k.title}
+            </button>
+          ))}
+        <div className="tool-wrap">
+          {task && e.status === 'todo' && e.date === now && (
+            <button onClick={() => startTask(e)}>
+              <Play />
+              开始计时
+            </button>
+          )}
+          {task && (
+            <button onClick={() => status([e], e.status === 'done' ? 'todo' : 'done')}>
+              {e.status === 'done' ? '恢复待办' : '完成'}
+            </button>
+          )}
+          {task && (
+            <button onClick={() => status([e], e.status === 'skip' ? 'todo' : 'skip')}>
+              {e.status === 'skip' ? '恢复待办' : '跳过'}
+            </button>
+          )}
+          {task && e.status === 'todo' && (
+            <button
+              onClick={() => {
+                setSingle(e.id);
+                setPanel('move');
+              }}
+            >
+              单独调整
+            </button>
+          )}
+          {task && e.status !== 'skip' && (
+            <button
+              onClick={() => {
+                setSingle(e.id);
+                setPanel('review');
+              }}
+            >
+              单独复习
+            </button>
+          )}
+          <button
+            onClick={() => {
+              setPanel(undefined);
+              begin({ date: e.date, col: cols.findIndex((c) => c.id === e.column) }, undefined, e);
+            }}
+          >
+            编辑
+          </button>
+          <button onClick={() => put([{ ...e, locked: !e.locked }])}>
+            {e.locked ? '解除锁定' : '锁定'}
+          </button>
+          <button onClick={() => remove([e])}>清空</button>
+        </div>
+        {task && (
+          <>
+            <label className="inline">
+              <input
+                type="checkbox"
+                checked={inWheel(layout, e)}
+                onChange={(ev) => put([{ ...e, wheel: ev.target.checked }])}
+              />
+              参与转盘
+            </label>
+            <form
+              onSubmit={(ev) => {
+                ev.preventDefault();
+                const fd = new FormData(ev.currentTarget);
+                put([{ ...e, note: String(fd.get('note')), title: String(fd.get('title')) }]);
+              }}
+            >
+              <input aria-label="任务内容" name="title" defaultValue={e.title} required />
+              <textarea
+                name="note"
+                aria-label="备注"
+                placeholder="备注或错题"
+                defaultValue={e.note}
+              />
+              <button className="button secondary">保存详情</button>
+            </form>
+          </>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className="planner">
+      <div className="planner-bar">
+        <div className="date-tools">
+          <button title="上个月" onClick={() => jumpMonth(-1)}>
+            <ChevronLeft />
+          </button>
+          <label className="date-jump">
+            {y} 年 {month} 月<ChevronDown />
+            <input
+              aria-label="跳转日期"
+              type="date"
+              value={focus}
+              onClick={(e) => e.currentTarget.showPicker?.()}
+              onChange={(e) => go(e.target.value)}
+            />
+          </label>
+          <button title="下个月" onClick={() => jumpMonth(1)}>
+            <ChevronRight />
+          </button>
+          <button className="today-jump" onClick={() => go(now)}>
+            今天
+          </button>
+        </div>
+        <div className="action-tools">
+          <span className="bar-div" />
+          <button
+            title="撤销"
+            disabled={!canUndo || saving}
+            onClick={() => save(undefined, 'undo')}
+          >
+            <Undo2 />
+          </button>
+          <button
+            title="重做"
+            disabled={!canRedo || saving}
+            onClick={() => save(undefined, 'redo')}
+          >
+            <Redo2 />
+          </button>
+          {(['fill', 'move', 'review', 'insert'] as const).map((p) => (
+            <button key={p} aria-pressed={panel === p} onClick={() => show(p)}>
+              {p === 'insert' && <Plus />}
+              {panelTitles[p]}
+              {p === 'insert' && <ChevronDown />}
+            </button>
+          ))}
+          <button title="更多操作" aria-label="更多操作" onClick={() => show('more')}>
+            <MoreHorizontal />
+          </button>
+          <div className="bar-end" />
+          {!!pending.length && (
+            <button onClick={() => show('backlog')}>待补排 {pending.length}</button>
+          )}
+          <button title="搜索" onClick={() => show('find')}>
+            <Search />
+          </button>
+        </div>
+        <button
+          className="toggle-view"
+          onClick={() => {
+            setPanel(undefined);
+            if (list) go(now);
+            else setList(true);
+          }}
+        >
+          {list ? <Sheet /> : <ListChecks />}
+          {list ? '年表' : '清单'}
+        </button>
+      </div>
+      {error && (
+        <button
+          className="form-error"
+          onMouseDown={(ev) => ev.preventDefault()}
+          onClick={() => {
+            editorClosed.current = true;
+            setEdit(undefined);
+            setPanel(undefined);
+            void load();
+          }}
+        >
+          {error} · 重新加载
+        </button>
+      )}
+      <div className="plan-body">
+        {list ? (
+          <div className="day-list">
+            <h2>今日清单</h2>
+            {entries
+              .filter((e) => e.date === now)
+              .map((e) => (
+                <div key={e.id} className="day-task">
+                  <button onClick={() => openEntry(e)}>
+                    <small>{projectOf(layout, e).title}</small>
+                    {e.title}
+                  </button>
+                  {e.status === 'todo' &&
+                  layout.columns.some((c) => c.id === e.column && isTask(c)) ? (
+                    <>
+                      <button onClick={() => startTask(e)}>
+                        <Play size={16} />
+                      </button>
+                      <button onClick={() => status([e], 'done')}>
+                        <Check size={18} />
+                      </button>
+                    </>
+                  ) : (
+                    <small>
+                      {e.status === 'done' ? '已完成' : e.status === 'skip' ? '已跳过' : ''}
+                    </small>
+                  )}
+                </div>
+              ))}
+            {!entries.some((e) => e.date === now) && <p>今天还没有安排。</p>}
+            <button className="button primary" onClick={() => go(now)}>
+              打开年表
+            </button>
+          </div>
+        ) : (
+          <div
+            className="grid-port"
+            ref={grid}
+            tabIndex={0}
+            role="grid"
+            aria-label="个人年表"
+            onKeyDown={keyboard}
+            onScroll={(e) => {
+              const top = e.currentTarget.scrollTop;
+              setScroll(top);
+              const row = rows[Math.floor(top / height) + 3];
+              if (row) setFocus(row.date);
+            }}
+            onCopy={(e) => {
+              if (edit) return;
+              e.preventDefault();
+              cut.current = undefined;
+              e.clipboardData.setData('text/plain', copy());
+            }}
+            onCut={(e) => {
+              if (edit) return;
+              e.preventDefault();
+              const text = copy();
+              cut.current = { text, entries: selected, point: { date: start, col: left }, cols };
+              e.clipboardData.setData('text/plain', text);
+            }}
+            onPaste={(e) => {
+              if (edit) return;
+              e.preventDefault();
+              paste(e.clipboardData.getData('text/plain'));
+            }}
+          >
+            <div
+              className="grid-sheet"
+              style={{ width: tableWidth, height: height * (rows.length + 1) }}
+            >
+              <div role="row" className="sheet-head">
+                <div className="frozen">
+                  <span>月</span>
+                  <span>周</span>
+                  <span>日期</span>
+                </div>
+                {cols.map((c, col) => (
+                  <div key={c.id} className="col-title" style={{ width: c.width, flexGrow: 1 }}>
+                    <button
+                      title={c.title + ' · 单击选中全年，双击管理列'}
+                      onClick={() => {
+                        setA({ date: y + '-01-01', col });
+                        setB({ date: y + '-12-31', col });
+                        setBacklog(false);
+                        grid.current?.focus({ preventScroll: true });
+                      }}
+                      onDoubleClick={() => setPanel('columns')}
+                    >
+                      {c.title}
+                    </button>
+                    {c.type === 'stage' && (
+                      <button
+                        title="折叠或展开"
+                        onClick={() => updateColumn(c, { collapsed: !c.collapsed })}
+                      >
+                        {c.collapsed ? <ChevronRight /> : <ChevronDown />}
+                      </button>
+                    )}
+                    <span
+                      className="resizer"
+                      onMouseDown={(e) => {
+                        const x = e.clientX,
+                          el = e.currentTarget.parentElement!;
+                        const move = (ev: MouseEvent) => {
+                          el.style.width =
+                            Math.min(600, Math.max(80, c.width + ev.clientX - x)) + 'px';
+                        };
+                        window.addEventListener('mousemove', move);
+                        window.addEventListener(
+                          'mouseup',
+                          () => {
+                            window.removeEventListener('mousemove', move);
+                            updateColumn(c, { width: el.offsetWidth });
+                          },
+                          { once: true },
+                        );
+                      }}
+                    />
+                  </div>
+                ))}
+              </div>
+              {rows.slice(first, first + Math.ceil(size / height) + 10).map(({ date, ddl }, i) => {
+                const top = (first + i + 1) * height,
+                  weekday = new Date(date).getUTCDay(),
+                  today = date === now;
+                const mon = date.endsWith('-01') || (date === focus && +date.slice(8) > 4),
+                  monNumber = +date.slice(5, 7);
+                if (ddl)
+                  return (
+                    <div className="sheet-row ddl-row" key={top} style={{ top }}>
+                      <div className="frozen" />
+                      <button
+                        onClick={() => {
+                          select({ date, col: 0 });
+                          setPanel('ddl');
+                        }}
+                      >
+                        <Flag /> DDL　{ddl}
+                      </button>
+                    </div>
+                  );
+                return (
+                  <div
+                    className={
+                      'sheet-row' +
+                      (today ? ' now' : '') +
+                      (date.endsWith('-01') ? ' month-start' : '')
+                    }
+                    key={date}
+                    style={{ top }}
+                    role="row"
+                  >
+                    <div className="frozen">
+                      <span>{mon ? monNumber + '月' : ''}</span>
+                      <span>
+                        {weekday === 1 || (date === focus && (weekday === 0 || weekday > 4))
+                          ? week(date)
+                          : ''}
+                      </span>
+                      <button
+                        onClick={() => {
+                          setA({ date, col: 0 });
+                          setB({ date, col: cols.length - 1 });
+                          setPanel('detail');
+                        }}
+                      >
+                        {short(date)}
+                        <small>{days[weekday]}</small>
+                      </button>
+                    </div>
+                    {cols.map((c, col) => {
+                      const point = { date, col };
+                      const cell =
+                        c.type === 'stage'
+                          ? entries.filter(
+                              (e) =>
+                                e.column === c.id && e.date <= date && (e.end ?? e.date) >= date,
+                            )
+                          : (index.get(date + ':' + c.id) ?? []);
+                      const e = cell[0];
+                      const chosen = date >= start && date <= end && col >= left && col <= right;
+                      const editing = edit?.point.col === col && edit.point.date === date;
+                      const preview =
+                        target &&
+                        (drag.current === 'fill'
+                          ? date > end && date <= target.date && col >= left && col <= right
+                          : date === target.date && col === target.col);
+                      return (
+                        <div
+                          role="gridcell"
+                          data-date={date}
+                          data-col={col}
+                          aria-selected={chosen}
+                          key={c.id}
+                          className={[
+                            'sheet-cell',
+                            c.type,
+                            e && cell.every((t) => t.status === 'done')
+                              ? 'done'
+                              : e && cell.every((t) => t.status === 'skip')
+                                ? 'skip'
+                                : '',
+                            chosen ? 'chosen' : '',
+                            preview ? 'drop' : '',
+                            chosen && col === left ? 'edge-l' : '',
+                            chosen && col === right ? 'edge-r' : '',
+                            chosen && date === start ? 'edge-t' : '',
+                            chosen && date === end ? 'edge-b' : '',
+                          ].join(' ')}
+                          style={{ width: c.width, flexGrow: 1 }}
+                          title={cell.map((t) => t.title).join('\n')}
+                          onClick={(ev) => {
+                            if (
+                              !editing &&
+                              ev.detail === 1 &&
+                              window.matchMedia('(pointer:coarse)').matches &&
+                              !e &&
+                              c.type !== 'stage'
+                            )
+                              begin(point);
+                          }}
+                          onMouseDown={(ev) => {
+                            if (editing || ev.button !== 0) return;
+                            ev.preventDefault();
+                            if (edit) finish();
+                            grid.current?.focus({ preventScroll: true });
+                            dragOrigin.current = point;
+                            dragEnd.current = point;
+                            if (chosen && ev.altKey) {
+                              drag.current = 'move';
+                              return;
+                            }
+                            drag.current = 'select';
+                            select(point, ev.shiftKey);
+                            if (panel && !['detail', 'find'].includes(panel)) setPanel(undefined);
+                          }}
+                          onMouseEnter={() => {
+                            if (!drag.current) return;
+                            dragEnd.current = point;
+                            if (drag.current === 'select') setB(point);
+                            else setTarget(point);
+                            visible(point);
+                          }}
+                          onDoubleClick={() => {
+                            if (!editing) {
+                              if (c.type === 'stage' && !e) setPanel('insert');
+                              else begin(point, undefined, e);
+                            }
+                          }}
+                          onContextMenu={(ev) => {
+                            ev.preventDefault();
+                            if (!chosen) select(point);
+                            setPanel('detail');
+                          }}
+                        >
+                          {editing ? (
+                            <textarea
+                              autoFocus
+                              aria-label="编辑单元格"
+                              value={edit.text}
+                              onChange={(ev) => setEdit({ ...edit, text: ev.target.value })}
+                              onFocus={(ev) => {
+                                if (edit.entry?.title === edit.text) ev.target.select();
+                                else
+                                  ev.target.setSelectionRange(edit.text.length, edit.text.length);
+                              }}
+                              onBlur={finish}
+                            />
+                          ) : (
+                            <>
+                              {e && (
+                                <>
+                                  {e.id === active ? (
+                                    <Clock3 />
+                                  ) : e.locked ? (
+                                    <Lock />
+                                  ) : e.status === 'done' ? (
+                                    <Check />
+                                  ) : e.status === 'skip' ? (
+                                    <Minus />
+                                  ) : e.source ? (
+                                    <RefreshCw />
+                                  ) : null}
+                                  <span className="cell-copy">
+                                    {c.type === 'stage' &&
+                                    e.date !== date &&
+                                    i !== 0 &&
+                                    date !== focus
+                                      ? ''
+                                      : e.title}
+                                  </span>
+                                  {cell.length > 1 && (
+                                    <button
+                                      className="cell-count"
+                                      onClick={() => setPanel('detail')}
+                                    >
+                                      +{cell.length - 1}
+                                    </button>
+                                  )}
+                                  {chosen && cell.length === 1 && (
+                                    <button
+                                      title="任务详情"
+                                      className="cell-details"
+                                      onClick={() => setPanel('detail')}
+                                    >
+                                      <MoreHorizontal />
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                              {chosen && date === end && col === right && (
+                                <span
+                                  title="下拖填充"
+                                  className="handle"
+                                  onMouseDown={(ev) => {
+                                    ev.stopPropagation();
+                                    ev.preventDefault();
+                                    drag.current = 'fill';
+                                    dragEnd.current = point;
+                                  }}
+                                />
+                              )}
+                              {chosen && date === start && col === left && selected.length > 0 && (
+                                <span
+                                  className="move-grip"
+                                  title="拖动选区"
+                                  onMouseDown={(ev) => {
+                                    ev.stopPropagation();
+                                    ev.preventDefault();
+                                    drag.current = 'move';
+                                    dragOrigin.current = point;
+                                    dragEnd.current = point;
+                                  }}
+                                />
+                              )}
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+        {panel && (
+          <aside className="plan-panel" key={panel}>
+            <header>
+              <h2>{panelTitles[panel]}</h2>
+              <button aria-label="关闭侧栏" onClick={() => setPanel(undefined)}>
+                <X />
+              </button>
+            </header>
+            {panel === 'fill' && <FillPanel {...context} />}
+            {panel === 'move' && (
+              <SchedulePanel {...context} today={now} active={active ?? undefined} />
+            )}
+            {panel === 'review' && <ReviewPanel {...context} />}
+            {['insert', 'columns', 'project', 'ddl'].includes(panel) && (
+              <Structure
+                {...context}
+                initial={panel === 'insert' ? (column.type === 'stage' ? 'stage' : 'task') : panel}
+                save={panel === 'columns' ? (p) => void save(p) : commit}
+              />
+            )}
+            {panel === 'more' && (
+              <div className="plan-menu">
+                <button onClick={() => show('columns')}>管理列、排序和隐藏</button>
+                <button onClick={() => show('project')}>项目管理</button>
+                <button onClick={() => show('ddl')}>插入 DDL 行</button>
+                <button onClick={() => show('backlog')}>待补排（{pending.length}）</button>
+                <button
+                  onClick={() => {
+                    void exportSheet(book, y).catch(() => notify('导出失败，请重试'));
+                    setPanel(undefined);
+                  }}
+                >
+                  导出 {y} 年 Excel
+                </button>
+                <hr />
+                <small>
+                  双击编辑，右键查看详情。拖动选区顶部移动，拖动右下角填充。支持从 Excel
+                  粘贴和撤销，Shift + Enter 在格内换行。
+                </small>
+              </div>
+            )}
+            {panel === 'detail' && (
+              <>
+                <div className="summary-line">
+                  {column.title} · 已选 {selected.length} 项
+                </div>
+                <div className="tool-wrap">
+                  <button onClick={() => status(selected, 'done')}>全部完成</button>
+                  <button onClick={() => status(selected, 'skip')}>全部跳过</button>
+                  <button onClick={() => status(selected, 'todo')}>恢复待办</button>
+                  <button onClick={() => remove(selected)}>清空选区</button>
+                  <button onClick={() => setPanel('move')}>调整排期</button>
+                  <button onClick={() => setPanel('review')}>安排复习</button>
+                  <button onClick={() => setPanel('columns')}>管理列</button>
+                  <button onClick={() => setPanel('project')}>新建项目</button>
+                </div>
+                {!!selected.length && (
+                  <ProjectSelect
+                    layout={layout}
+                    value={selected[0].project}
+                    onChange={(project) => put(selected.map((e) => ({ ...e, project })))}
+                  />
+                )}
+                {start === end && left === right && (
+                  <form
+                    onSubmit={(ev) => {
+                      ev.preventDefault();
+                      const text = String(new FormData(ev.currentTarget).get('title'));
+                      put([newEntry(text, start, column.id)]);
+                    }}
+                  >
+                    <div className="pair">
+                      <input placeholder="同格新增一份" name="title" required />
+                      <button className="button secondary">添加</button>
+                    </div>
+                  </form>
+                )}
+                {selected.slice(0, 30).map(taskDetail)}
+                {selected.length > 30 && <small>只展示前 30 项，批量操作应用于全部选区。</small>}
+              </>
+            )}
+            {panel === 'find' && (
+              <>
+                <input
+                  placeholder="搜索任务或备注"
+                  value={query}
+                  autoFocus
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+                {query &&
+                  entries
+                    .filter((e) =>
+                      (e.title + ' ' + (e.note ?? '')).toLowerCase().includes(query.toLowerCase()),
+                    )
+                    .slice(0, 150)
+                    .map((e) => (
+                      <button className="search-result" key={e.id} onClick={() => openEntry(e)}>
+                        {e.date}　{e.title}
+                      </button>
+                    ))}
+              </>
+            )}
+            {panel === 'backlog' && (
+              <>
+                <label className="inline">
+                  <input
+                    type="checkbox"
+                    checked={!!pending.length && picked.length === pending.length}
+                    onChange={(e) => setPicked(e.target.checked ? pending.map((t) => t.id) : [])}
+                  />
+                  全选 {pending.length} 项
+                </label>
+                <button
+                  className="button primary"
+                  disabled={!picked.length}
+                  onClick={() => {
+                    setBacklog(true);
+                    setPanel('move');
+                  }}
+                >
+                  补排所选 {picked.length} 项
+                </button>
+                {pending.map((e) => (
+                  <label className="inline" key={e.id}>
+                    <input
+                      type="checkbox"
+                      checked={picked.includes(e.id)}
+                      onChange={(ev) =>
+                        setPicked(
+                          ev.target.checked ? [...picked, e.id] : picked.filter((k) => k !== e.id),
+                        )
+                      }
+                    />
+                    {e.date}　{e.title}
+                  </label>
+                ))}
+              </>
+            )}
+          </aside>
+        )}
+      </div>
+      <footer className="plan-foot">
+        <span>
+          <Check />
+          已完成
+        </span>
+        <span>
+          <Minus />
+          跳过
+        </span>
+        <span>
+          <CheckCircle2 />
+          {saving ? '保存中…' : error ? '未保存' : '已保存'}
+        </span>
+        {selected.length > 0 && (
+          <>
+            <button onClick={() => setPanel('detail')}>已选 {selected.length} 项</button>
+            {selected.some(
+              (e) =>
+                e.status === 'todo' &&
+                e.id !== active &&
+                layout.columns.some((c) => c.id === e.column && isTask(c)),
+            ) && (
+              <>
+                <button
+                  className="foot-action"
+                  onClick={() =>
+                    status(
+                      selected.filter((e) => e.status === 'todo' && e.id !== active),
+                      'done',
+                    )
+                  }
+                >
+                  完成
+                </button>
+                <button
+                  className="foot-action"
+                  onClick={() =>
+                    status(
+                      selected.filter((e) => e.status === 'todo' && e.id !== active),
+                      'skip',
+                    )
+                  }
+                >
+                  跳过所选
+                </button>
+              </>
+            )}
+            {selected.length === 1 &&
+              start === now &&
+              selected[0].status === 'todo' &&
+              isTask(column) && (
+                <button onClick={() => startTask(selected[0])}>
+                  <Play />
+                  开始计时
+                </button>
+              )}
+          </>
+        )}
+      </footer>
+    </div>
+  );
+}
