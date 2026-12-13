@@ -128,3 +128,52 @@ test('the wheel, header, default statistics and goals all switch at Beijing 04:0
     await db.$disconnect();
   }
 });
+
+test('open planner marks elapsed dates and months at Beijing 04:00 across years', async ({
+  page,
+}, info) => {
+  const db = makeTestDb();
+  let now = new Date('2027-01-01T03:59:58+08:00');
+  const user = await seedUser(db, 'calendar_' + info.project.name + '_' + Date.now());
+  const origin = 'http://127.0.0.1:3001';
+  const { app } = await buildApp({ db, now: () => now, origin, rateLimits: false });
+  await app.register(staticFiles, { root: resolve('dist/client') });
+  await app.listen({ host: '127.0.0.1', port: 3001 });
+  try {
+    await page.clock.install({ time: now });
+    await page.goto(origin);
+    await page.getByLabel('用户名', { exact: true }).fill(user.username);
+    await page.getByLabel('密码', { exact: true }).fill(fixturePassword);
+    await page.getByRole('button', { name: '进入个人年表' }).click();
+    const row = (date: string) =>
+      page.locator('.sheet-row').filter({ has: page.locator('[data-date="' + date + '"]') });
+    const dec = row('2026-12-31'),
+      jan = row('2027-01-01');
+    const green = 'rgb(221, 243, 216)';
+    await expect(dec.locator('.date-cell')).toHaveAttribute('aria-current', 'date');
+    await expect(row('2026-12-30').locator('.date-cell')).toHaveCSS('background-color', green);
+    await expect(dec.locator('.month-cell')).not.toHaveClass(/elapsed/);
+    await expect(jan.locator('.elapsed')).toHaveCount(0);
+    now = new Date('2027-01-01T04:00:00+08:00');
+    await Promise.all([
+      page.waitForResponse((response) => response.url().endsWith('/api/today')),
+      page.clock.runFor(2100),
+    ]);
+    await expect(jan.locator('.date-cell')).toHaveAttribute('aria-current', 'date');
+    await expect(dec.locator('.date-cell')).toHaveCSS('background-color', green);
+    await expect(dec.locator('.date-cell svg')).toHaveCount(1);
+    await expect(dec.locator('.month-cell')).toHaveCSS('background-color', green);
+    await expect(jan.locator('.elapsed')).toHaveCount(0);
+    await expect(dec.locator('.sheet-cell.done')).toHaveCount(0);
+    await expect(row('2027-01-02').locator('.elapsed')).toHaveCount(0);
+    await page.screenshot({
+      path: '/tmp/turntable-calendar-' + info.project.name + '.png',
+      scale: 'css',
+    });
+  } finally {
+    await page.close();
+    await app.close();
+    await db.user.delete({ where: { id: user.id } });
+    await db.$disconnect();
+  }
+});

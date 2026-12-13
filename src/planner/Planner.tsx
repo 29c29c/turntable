@@ -164,6 +164,7 @@ function Grid({
   > & { book: Book }) {
   const { layout } = book,
     now = today.date;
+  const currentMonth = now.slice(0, 7);
   const ranges = useMemo(() => blocksByColumn(layout), [layout]);
   const entries = useMemo(() => {
     const hidden = new Set(layout.blocks.filter((k) => k.archivedOn).map((k) => k.id));
@@ -1155,7 +1156,9 @@ function Grid({
               .map(({ date, ddl, upcoming }, i) => {
                 const top = (first + i + 1) * height + band,
                   weekday = new Date(date).getUTCDay(),
-                  today = date === now;
+                  today = date === now,
+                  dayOver = date < now,
+                  monthOver = date.slice(0, 7) < currentMonth;
                 const mon = date.endsWith('-01') || (date === focus && +date.slice(8) > 4),
                   monNumber = +date.slice(5, 7);
                 if (upcoming)
@@ -1204,10 +1207,19 @@ function Grid({
                     role="row"
                   >
                     <div className="frozen">
-                      <span>{mon ? monNumber + '月' : ''}</span>
+                      <span
+                        className={monthOver ? 'month-cell elapsed' : 'month-cell'}
+                        title={monthOver ? monNumber + '月已结束' : undefined}
+                      >
+                        {mon && monthOver && <Check size={12} aria-hidden="true" />}
+                        {mon ? monNumber + '月' : ''}
+                      </span>
                       <button
+                        title={dayOver ? date + ' 已结束' : undefined}
+                        aria-current={today ? 'date' : undefined}
                         className={
                           'date-cell ' +
+                          (dayOver ? 'elapsed ' : '') +
                           (weekday === 1 ? 'week-start' : weekday === 0 ? 'week-end' : '')
                         }
                         onClick={() => {
@@ -1217,6 +1229,7 @@ function Grid({
                           setPanel('detail');
                         }}
                       >
+                        {dayOver && <Check size={13} aria-hidden="true" />}
                         {short(date)}
                         <small>{days[weekday]}</small>
                       </button>

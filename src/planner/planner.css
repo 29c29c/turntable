@@ -342,6 +342,18 @@
 .sheet-cell.review {
   color: #673aac;
 }
+.frozen .elapsed {
+  gap: 3px;
+  padding: 0;
+  white-space: nowrap;
+}
+.frozen .month-cell.elapsed {
+  gap: 1px;
+}
+.frozen .elapsed small {
+  color: inherit;
+}
+.frozen .elapsed,
 .sheet-cell.done {
   background: #ddf3d8;
   color: #264c23;
