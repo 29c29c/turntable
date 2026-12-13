@@ -1,0 +1,410 @@
+.reviews {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  min-height: 0;
+  flex: 1;
+}
+.reviews aside {
+  background: #f7f9f6;
+  border-right: 1px solid var(--rule);
+  overflow: auto;
+  padding: 22px 12px;
+}
+.reviews aside > button,
+.reviews button,
+.rv-actions,
+.rv-tabs,
+.rv-cell,
+.rv-summary,
+.palette,
+.check-row,
+.checklist .button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.reviews aside > button {
+  width: 100%;
+  text-align: left;
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+.reviews aside > .rv-actions {
+  padding: 0 8px 14px 12px;
+  justify-content: space-between;
+}
+.reviews aside i {
+  width: 11px;
+  height: 11px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+.reviews aside small {
+  margin-left: auto;
+  color: #556852;
+}
+.reviews aside .templates {
+  margin-top: 24px;
+  border-top: 1px solid var(--rule);
+  border-radius: 0;
+}
+.reviews main,
+.checklist {
+  padding: 28px clamp(18px, 3vw, 52px);
+  overflow: auto;
+  min-width: 0;
+}
+.reviews h1,
+.checklist h1 {
+  font-size: 23px;
+  margin: 0;
+  letter-spacing: 0.02em;
+  overflow-wrap: anywhere;
+}
+.reviews h2 {
+  font-size: 18px;
+  margin: 0;
+}
+.reviews button:not(.button) {
+  font-size: 14px;
+  border-radius: 6px;
+  padding: 10px 12px;
+}
+.reviews button:not(.button):hover,
+.check-row button:hover {
+  background: #edf3ea;
+}
+.reviews button[aria-pressed='true'] {
+  color: #31552b;
+  background: #e3eddf;
+  font-weight: 600;
+}
+.rv-actions {
+  flex-wrap: wrap;
+  gap: 14px;
+}
+.reviews .rv-add,
+.checklist .button {
+  margin-left: auto;
+}
+.reviews .rv-add {
+  border: 1px solid var(--rule);
+  color: var(--green);
+}
+.rv-tabs {
+  margin: 20px 0 0;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--rule);
+}
+.rv-tabs button:not(.button) {
+  border-radius: 6px 6px 0 0;
+  padding: 12px 16px;
+  white-space: nowrap;
+  border-bottom: 2px solid transparent;
+}
+.rv-tabs button[aria-pressed='true'] {
+  border-color: #49733d;
+  background: #f1f6ee;
+}
+.rv-summary {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  font-size: 13px;
+  margin: 22px 0 16px;
+  color: #63705f;
+}
+.rv-summary strong {
+  color: #44683c;
+}
+.reviews label {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.reviews input,
+.reviews textarea {
+  background: white;
+  font: inherit;
+  border: 1px solid #cdd8ca;
+  border-radius: 6px;
+  padding: 9px 12px;
+  color: inherit;
+  min-width: 0;
+  max-width: 100%;
+}
+.reviews input:focus,
+.reviews textarea:focus {
+  outline: 2px solid #7d9d70;
+  outline-offset: -1px;
+}
+.reviews .button,
+.checklist .button {
+  font-size: 14px;
+  min-height: 38px;
+  padding: 9px 15px;
+  border-radius: 6px;
+}
+.review-editor {
+  margin-top: 28px;
+  max-width: 720px;
+  padding: 24px;
+  background: #f7faf6;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+}
+.review-editor p,
+.rv-scroll p,
+.checklist p {
+  color: #62705e;
+  margin: 12px 0 20px;
+  line-height: 1.7;
+}
+.review-editor .rv-actions {
+  margin-top: 14px;
+  align-items: flex-end;
+}
+.review-editor .tool-wrap {
+  margin-top: 12px;
+}
+.reviews .tool-wrap button {
+  background: #fff;
+  border: 1px solid var(--rule);
+  font-size: 13px;
+  padding: 6px 10px;
+}
+.rv-new {
+  margin: 0 0 14px;
+  gap: 8px;
+}
+.rv-new > input:first-child {
+  flex: 1;
+  min-width: 135px;
+}
+.rv-scroll {
+  overflow: auto;
+  border: 1px solid #cdd8ca;
+  border-radius: 7px;
+  max-height: 55vh;
+}
+.rv-scroll p {
+  text-align: center;
+  padding: 23px;
+}
+.rv-scroll table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.rv-scroll tr + tr td,
+.rv-scroll th {
+  border-top: 1px solid var(--rule);
+}
+.rv-scroll th,
+.rv-scroll td {
+  height: 45px;
+  padding: 0 10px;
+  text-align: center;
+}
+.rv-scroll th {
+  background: #f0f5ee;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  border-top: none;
+  border-bottom: 1px solid var(--rule);
+  font-weight: 600;
+  color: #455a40;
+}
+.rv-scroll :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--rule);
+}
+.rv-scroll :is(th, td):first-child {
+  text-align: left;
+  min-width: 210px;
+  width: 30%;
+  padding: 0 14px;
+}
+.rv-scroll .tentative {
+  color: #839080;
+}
+.rv-cell {
+  gap: 3px;
+  justify-content: center;
+}
+.rv-cell input {
+  background: transparent;
+  border: none;
+  padding: 6px 2px;
+  flex: 1;
+  width: 100%;
+}
+.rv-cell input[type='date'] {
+  min-width: 125px;
+  flex: none;
+  width: 128px;
+  cursor: pointer;
+}
+.rv-cell button:not(.button) {
+  padding: 4px;
+  color: #566d51;
+}
+.rv-cell button[disabled] {
+  opacity: 0.35;
+}
+.rv-scroll .due {
+  box-shadow: inset 0 -2px #88a77c;
+}
+.rv-scroll .done,
+.palette .done,
+.check-row.done {
+  background: #ddf3d8;
+}
+.rv-scroll .skip,
+.palette .skip,
+.check-row.skip {
+  background: #fff2c9;
+}
+.rv-notes {
+  margin: 24px 0 0;
+  font-weight: 600;
+}
+.rv-notes textarea {
+  font-weight: 400;
+  resize: vertical;
+  line-height: 1.7;
+  min-height: 140px;
+}
+.checklist {
+  width: min(990px, 100%);
+  margin: 0 auto;
+}
+.checklist header {
+  padding: 0 0 22px;
+  border-bottom: 1px solid var(--rule);
+}
+.checklist header span {
+  font-size: 13px;
+  color: #5e695b;
+}
+.check-row {
+  padding: 10px 15px;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--rule);
+}
+.check-row > button {
+  text-align: left;
+  overflow-wrap: anywhere;
+  flex: 1;
+  padding: 6px;
+}
+.check-row small {
+  display: block;
+  color: #536850;
+  margin-bottom: 4px;
+}
+.palette {
+  gap: 7px;
+}
+.palette button,
+.plan-foot .palette button {
+  display: block;
+  width: 25px;
+  height: 25px;
+  border-radius: 5px;
+  border: 1px solid #b8c5b3;
+  padding: 0;
+  font-size: 18px;
+}
+.palette button:hover,
+.palette button[aria-pressed='true'] {
+  outline: 2px solid #4a6742;
+  outline-offset: 1px;
+}
+.palette .clear {
+  border-color: transparent;
+  background: transparent;
+}
+.palette .white,
+.sheet-cell.white {
+  background-color: white;
+}
+.plan-foot small {
+  white-space: nowrap;
+  color: #63705f;
+}
+.plan-foot > span:last-child {
+  margin-left: auto;
+}
+.move-grip:hover {
+  background: #327cf680;
+}
+@media (max-width: 760px) {
+  .reviews {
+    display: flex;
+    flex-direction: column;
+  }
+  .reviews aside {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    overflow-x: auto;
+    white-space: nowrap;
+    padding: 7px;
+    border-bottom: 1px solid var(--rule);
+  }
+  .reviews aside > .rv-actions {
+    padding: 0;
+    flex-wrap: nowrap;
+    gap: 2px;
+  }
+  .reviews aside > button,
+  .reviews aside .templates {
+    margin: 0;
+    width: auto;
+    border: none;
+  }
+  .reviews aside strong,
+  .reviews aside small {
+    display: none;
+  }
+  .reviews main,
+  .checklist {
+    padding: 18px 12px;
+  }
+  .reviews h1,
+  .checklist h1 {
+    font-size: 19px;
+  }
+  .rv-actions {
+    gap: 8px;
+  }
+  .rv-tabs {
+    margin-top: 12px;
+  }
+  .rv-summary {
+    margin: 16px 0;
+  }
+  .rv-scroll :is(th, td):first-child {
+    min-width: 145px;
+    padding: 0 6px;
+  }
+  .rv-new > input:first-child {
+    flex-basis: 100%;
+  }
+  .review-editor {
+    padding: 14px;
+    margin-top: 12px;
+  }
+  .review-editor label {
+    width: 100%;
+  }
+  .check-row {
+    padding: 7px;
+  }
+  .plan-foot {
+    gap: 12px;
+  }
+}

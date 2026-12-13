@@ -1,4 +1,11 @@
-import { addDays, distance, projectOf, type Book, type Entry } from '../../server/planning';
+import {
+  annualColumns,
+  addDays,
+  distance,
+  projectOf,
+  type Book,
+  type Entry,
+} from '../../server/planning';
 export function parseTable(text: string) {
   const rows: string[][] = [];
   let row: string[] = [],
@@ -55,7 +62,8 @@ export async function exportSheet({ entries, layout }: Book, year: number) {
   const { utils, writeFile } = await import('xlsx');
   const workbook = utils.book_new(),
     index = entryIndex(entries);
-  const { columns, deadlines } = layout;
+  const { deadlines } = layout;
+  const columns = annualColumns(layout, entries);
   const rows = [['日期', '星期', ...columns.map((c) => c.title)]];
   const labels = { todo: '', done: '✓ ', skip: '− ' };
   const first = year + '-01-01';

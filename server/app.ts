@@ -245,9 +245,9 @@ export async function buildApp(
   });
 
   plannerRoutes(app, domain);
-  app.post('/api/planner/:id/start', async (req) => {
+  app.post('/api/today/:id/continue', async (req) => {
     const uid = req.currentUser!.id;
-    await domain.startEntry(uid, paramId(req));
+    await domain.continueGroup(uid, paramId(req));
     return domain.today(uid);
   });
   app.get('/api/tasks', async (req) =>

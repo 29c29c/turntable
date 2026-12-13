@@ -76,7 +76,7 @@ export default function Stats({ todayDate }: { todayDate: string }) {
           <h1>
             小小进步，也算数<span className="heading-dot">.</span>
           </h1>
-          <p>每一件完成的事，每一分钟投入，都在慢慢积累。</p>
+          <p>转盘计时实时统计，手动标记的完成情况在次日凌晨 4 点结算。</p>
         </div>
         <div className="period-controls">
           <div className="tabs compact">
@@ -457,7 +457,7 @@ function PlanStats({ data, today }: { data: StatsData['planning']; today: string
             </summary>
             <ul>
               {items.map((e) => (
-                <li key={e.id}>
+                <li key={e.date + e.id}>
                   {e.date}　{e.title}　
                   {e.delays ? '原定 ' + e.original + '，延期 ' + e.delays + ' 次　' : ''}
                   {e.finished ? e.finished + ' 完成' : e.status === 'skip' ? '跳过' : '待办'}

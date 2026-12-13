@@ -1,7 +1,7 @@
 import { readLayout, entriesFor, groupOf, finishPlan, syncDay } from './planner.js';
-import { byOrder, projectOf, isTask } from './planning.js';
+import { byOrder, projectOf, isWork, type Entry, type Layout } from './planning.js';
 import { randomInt } from 'node:crypto';
-import type { PrismaClient, Prisma, User } from '@prisma/client';
+import { type PrismaClient, Prisma, type User } from '@prisma/client';
 import { dayKey, nextDayStart, previousDay } from './day.js';
 export { DAY_MS, dayKey, dayStart, nextDayStart, previousDay } from './day.js';
 
@@ -44,6 +44,43 @@ export function serializeItem(item: FullItem, now: Date) {
   };
 }
 
+function progressRow(layout: Layout, e: Entry) {
+  const project = projectOf(layout, e);
+  return {
+    id: e.id,
+    title: e.title,
+    date: e.date,
+    original: e.original,
+    finished: e.finished,
+    status: e.status,
+    review: !!e.source,
+    units: e.units,
+    delays: e.delays ?? 0,
+    project: project.title,
+    projectKey: project.id,
+  };
+}
+type Progress = ReturnType<typeof progressRow>;
+const snapshot = (d: { plannerSnapshot: Prisma.JsonValue }) =>
+  (d.plannerSnapshot as Progress[] | null) ?? [];
+// Only run inside the per-user lock, on the first transition to a new task day.
+// A server restart can span several days. Freeze them before accepting any edits.
+async function settle(tx: Tx, userId: string, from: string, until: string) {
+  const entries = await entriesFor(tx, userId, { gte: from, lt: until });
+  if (!entries.length) return;
+  const { layout } = await readLayout(tx, userId);
+  const groups = new Map<string, Progress[]>();
+  for (const e of entries.sort(byOrder)) {
+    if (!isWork(layout, e)) continue;
+    if (!groups.has(e.date)) groups.set(e.date, []);
+    groups.get(e.date)!.push(progressRow(layout, e));
+  }
+  for (const [date, rows] of groups)
+    await tx.day.updateMany({
+      where: { userId, date, plannerSnapshot: { equals: Prisma.DbNull } },
+      data: { plannerSnapshot: rows },
+    });
+}
 export class Domain {
   constructor(
     public db: PrismaClient,
@@ -97,6 +134,7 @@ export class Domain {
       where: { userId: user.id },
       orderBy: { date: 'desc' },
     });
+    if (latest?.date === date) return latest;
     let missingDate = latest
       ? dayKey(nextDayStart(latest.date))
       : dayKey(user.createdAt) < date
@@ -119,6 +157,7 @@ export class Domain {
       missingDate = dayKey(nextDayStart(missingDate));
     }
     if (missing.length) await tx.day.createMany({ data: missing, skipDuplicates: true });
+    if (latest && latest.date < date) await settle(tx, user.id, latest.date, date);
     if (user.goalEffectiveDay && user.goalEffectiveDay <= date) {
       user = await tx.user.update({
         where: { id: user.id },
@@ -246,38 +285,23 @@ export class Domain {
     });
   }
 
-  async startEntry(userId: string, id: string) {
+  async continueGroup(userId: string, id: string) {
     return this.locked(userId, async (tx, now, user) => {
       const day = await this.ensureDay(tx, user, now);
       const { layout } = await readLayout(tx, userId);
-      const entry = (await entriesFor(tx, userId, day.date)).find((e) => e.id === id);
-      if (
-        !entry ||
-        entry.status !== 'todo' ||
-        !layout.columns.some((c) => c.id === entry.column && isTask(c))
-      )
-        throw new AppError(409, '只能开始今天的待办');
-      const active = await tx.dailyItem.findFirst({
-        where: { dayId: day.id, status: { in: ['RUNNING', 'PAUSED'] } },
+      await syncDay(tx, userId, day, layout);
+      const items = await tx.dailyItem.findMany({
+        where: { dayId: day.id, selected: true },
+        orderBy: { completedAt: { sort: 'desc', nulls: 'last' } },
       });
-      if (active?.planId === id) return;
-      if (active) throw new AppError(409, '请先结束当前计时或返回转盘');
-      const project = projectOf(layout, entry);
-      const data = {
-        title: entry.title,
-        note: entry.note ?? '',
-        color: project.color,
-        selected: true,
-        status: 'RUNNING',
-        review: !!entry.source,
-        projectKey: project.id,
-      };
-      const item = await tx.dailyItem.upsert({
-        where: { dayId_planId: { dayId: day.id, planId: id } },
-        create: { ...data, dayId: day.id, planId: id },
-        update: data,
-      });
-      await this.startSegment(tx, item.id, day.date, user.timerCapMinutes, now);
+      if (items.some((i) => i.status === 'RUNNING' || i.status === 'PAUSED'))
+        throw new AppError(409, '请先结束当前计时');
+      const last = items.find((i) => i.status === 'COMPLETED');
+      const next = items.find((i) => i.planId === id && i.status === 'PENDING');
+      if (!last || !next || groupOf(last, layout).groupId !== groupOf(next, layout).groupId)
+        throw new AppError(409, '请从转盘抽取任务');
+      await tx.dailyItem.update({ where: { id: next.id }, data: { status: 'RUNNING' } });
+      await this.startSegment(tx, next.id, day.date, user.timerCapMinutes, now);
     });
   }
   async draw(userId: string, key: string) {
@@ -403,11 +427,24 @@ export class Domain {
       // Calculate from records rather than mutable cached totals, so retries never inflate statistics.
       const days = await tx.day.findMany({
         where: { userId },
-        include: { items: { include: itemInclude } },
+        include: {
+          items: {
+            where: {
+              OR: [
+                { segments: { some: {} } },
+                { status: 'COMPLETED', day: { date: { lt: dayKey(now) } } },
+              ],
+            },
+            include: itemInclude,
+          },
+        },
         orderBy: { date: 'asc' },
       });
       const rows = days.map((day) => {
-        const completed = day.items.filter((i) => i.status === 'COMPLETED').length;
+        const timed = day.items.filter((i) => i.status === 'COMPLETED');
+        const done = new Set(timed.map((i) => i.planId));
+        const completed =
+          timed.length + snapshot(day).filter((r) => r.status === 'done' && !done.has(r.id)).length;
         const seconds = day.items.reduce((s, i) => s + elapsedSeconds(i, now), 0);
         const hasGoal = day.goalTasks !== null || day.goalMinutes !== null;
         const achieved =
@@ -442,22 +479,7 @@ export class Domain {
         return count;
       };
       const { layout } = await readLayout(tx, userId);
-      const planned = (await entriesFor(tx, userId, { startsWith: prefix })).filter((e) =>
-        layout.columns.some((c) => c.id === e.column && isTask(c)),
-      );
-      const progress = planned.sort(byOrder).map((e) => ({
-        id: e.id,
-        title: e.title,
-        date: e.date,
-        original: e.original,
-        finished: e.finished,
-        status: e.status,
-        review: !!e.source,
-        units: e.units,
-        delays: e.delays ?? 0,
-        project: projectOf(layout, e).title,
-        projectKey: projectOf(layout, e).id,
-      }));
+      const progress: Progress[] = [];
       let studySeconds = 0,
         reviewSeconds = 0;
       const distribution = new Map<
@@ -473,7 +495,30 @@ export class Domain {
       >();
       const history = [];
       for (const day of days.filter((d) => d.date.startsWith(prefix))) {
+        const rowsById = new Map(snapshot(day).map((r) => [r.id, r]));
         for (const item of day.items) {
+          if (item.planId) {
+            const group = groupOf(item, layout);
+            const row = rowsById.get(item.planId) ?? {
+              id: item.planId,
+              title: item.title,
+              projectKey: group.groupId,
+              project: group.groupTitle,
+              review: item.review,
+              date: day.date,
+              original: day.date,
+              status: 'todo' as const,
+              delays: 0,
+              finished: undefined,
+              units: undefined,
+            };
+            if (item.status === 'COMPLETED') {
+              row.status = 'done';
+              row.finished = day.date;
+            }
+            rowsById.set(row.id, row);
+          }
+
           const seconds = elapsedSeconds(item, now);
           if (seconds || item.status === 'COMPLETED') {
             const { groupId, groupTitle, color } = groupOf(item, layout);
@@ -504,6 +549,7 @@ export class Domain {
               completedAt: item.completedAt,
             });
         }
+        progress.push(...rowsById.values());
       }
       const goalDays = filtered.filter((r) => r.hasGoal && r.date <= dayKey(now));
       return {

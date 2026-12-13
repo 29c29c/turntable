@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   CalendarDays,
+  BookOpenCheck,
   UserCircle,
   Disc3,
   Settings as Cog,
@@ -43,9 +44,11 @@ import useDialogKeyboard from './useDialogKeyboard';
 const Stats = lazy(() => import('./Stats'));
 const Admin = lazy(() => import('./Admin'));
 const Planner = lazy(() => import('./planner/Planner'));
-type Page = 'planner' | 'today' | 'tasks' | 'stats' | 'settings' | 'admin';
+type Page = 'review' | 'list' | 'planner' | 'today' | 'tasks' | 'stats' | 'settings' | 'admin';
 const pages = [
   { id: 'planner', label: '个人年表', Icon: CalendarDays },
+  { id: 'review', label: '周期复习', Icon: BookOpenCheck },
+  { id: 'list', label: '今日清单', Icon: ListTodo },
   { id: 'today', label: '转个开始', Icon: Disc3 },
   { id: 'stats', label: '小小进步', Icon: ChartNoAxesCombined },
 ] as const;
@@ -55,7 +58,9 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null),
     [loading, setLoading] = useState(true),
     [bootError, setBootError] = useState('');
-  const [page, setPage] = useState<Page>(location.hash === '#today' ? 'today' : 'planner'),
+  const [page, setPage] = useState<Page>(
+      pages.find((p) => '#' + p.id === location.hash)?.id ?? 'planner',
+    ),
     [today, setToday] = useState<Today | null>(null),
     [tasks, setTasks] = useState<Task[]>([]);
   const [toast, setToast] = useState(''),
@@ -89,6 +94,9 @@ export default function App() {
     setRotation(0);
     setShowSelection(!today.items.length && page === 'today');
   }, [today?.date, page === 'today']);
+  useEffect(() => {
+    if (today?.items.some((item) => item.planId)) setShowSelection(false);
+  }, [today?.items.some((item) => item.planId)]);
   const refresh = useCallback(async () => {
     if (!user || user.mustChangePassword) return;
     const revision = ++generation.current;
@@ -210,13 +218,21 @@ export default function App() {
   const pool = [...groups.values()];
   const [nextGroup, setNextGroup] = useState('');
   const next = pending.find((i) => i.groupId === nextGroup && i.planId);
-  function navigate(to: Page) {
-    window.history.replaceState(null, '', to === 'today' ? '#today' : location.pathname);
-    setPage(to);
-  }
+  const navigate = useCallback(
+    (to: Page) => {
+      window.history.replaceState(
+        null,
+        '',
+        ['today', 'review', 'list'].includes(to) ? '#' + to : location.pathname,
+      );
+      if (to === 'today') void refresh();
+      setPage(to);
+    },
+    [refresh],
+  );
   function startEntry(id: string) {
     void mutate(async () => {
-      const data = await api<Today>('/planner/' + id + '/start', 'POST');
+      const data = await api<Today>('/today/' + id + '/continue', 'POST');
       applyToday(data);
       setShowSelection(false);
       setNextGroup('');
@@ -381,7 +397,11 @@ export default function App() {
       </>
     );
   return (
-    <div className={'system-shell ' + (page === 'planner' ? 'plan-mode' : '')}>
+    <div
+      className={
+        'system-shell ' + (['review', 'list', 'planner'].includes(page) ? 'plan-mode' : '')
+      }
+    >
       <header className="system-nav">
         <nav aria-label="主导航">
           {pages.map(({ id, label, Icon }) => (
@@ -461,13 +481,13 @@ export default function App() {
         )}
         <main className="page-content">
           <Suspense fallback={<div className="loading-inline">正在打开…</div>}>
-            {page === 'planner' && today && (
+            {(page === 'planner' || page === 'review' || page === 'list') && today && (
               <Planner
                 key={user.id}
                 today={today}
                 notify={notify}
-                refresh={refresh}
-                onStart={startEntry}
+                view={page}
+                navigate={navigate}
               />
             )}
             {(page === 'today' || page === 'tasks') && (

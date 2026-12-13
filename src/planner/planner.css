@@ -18,7 +18,6 @@
 .sheet-head,
 .col-title,
 .sheet-cell,
-.day-task,
 .deadline-edit {
   display: flex;
   align-items: center;
@@ -336,13 +335,11 @@
 .sheet-cell.review {
   color: #673aac;
 }
-.sheet-cell.done,
-.plan-foot span:first-child svg {
+.sheet-cell.done {
   background: #ddf3d8;
   color: #264c23;
 }
-.sheet-cell.skip,
-.plan-foot span:nth-child(2) svg {
+.sheet-cell.skip {
   background: #fff2c9;
   color: #735415;
 }
@@ -393,9 +390,9 @@
 }
 .move-grip {
   position: absolute;
-  top: -3px;
-  width: 80%;
-  height: 8px;
+  top: 0;
+  width: 78%;
+  height: 7px;
   cursor: move;
 }
 .sheet-cell textarea {
@@ -459,10 +456,10 @@
   padding: 3px;
   border-radius: 4px;
 }
-.plan-foot span:nth-child(3) {
+.plan-foot span:last-child {
   color: #496644;
 }
-.plan-foot span:nth-child(3) svg {
+.plan-foot span:last-child svg {
   fill: #496644;
   color: white;
   padding: 0;
@@ -470,8 +467,7 @@
 .plan-panel,
 .plan-panel form,
 .entry-info,
-.plan-menu,
-.day-list {
+.plan-menu {
   display: flex;
   flex-direction: column;
   gap: 15px;
@@ -569,8 +565,7 @@
   width: 100%;
   margin: 3px 0;
 }
-.plan-panel small,
-.day-list p {
+.plan-panel small {
   color: #657467;
   line-height: 1.6;
   font-size: 13px;
@@ -653,25 +648,6 @@
   padding: 15px 0;
   gap: 10px;
   overflow-wrap: anywhere;
-}
-.day-list {
-  width: 100%;
-  padding: 22px 16px;
-  overflow: auto;
-}
-.day-task {
-  border-bottom: 1px solid var(--line);
-  padding: 12px 0;
-}
-.day-task button:first-child {
-  flex: 1;
-  text-align: left;
-  overflow-wrap: anywhere;
-}
-.day-task small {
-  display: block;
-  color: #74856e;
-  margin-bottom: 4px;
 }
 .plan-stats {
   padding: 22px 0;
@@ -879,12 +855,7 @@
     order: initial;
     position: static;
   }
-  .planner-bar .toggle-view {
-    grid-area: 1/2;
-    margin-right: 6px;
-  }
-  .planner-bar .bar-div,
-  .plan-foot .foot-action {
+  .planner-bar .bar-div {
     display: none;
   }
   .plan-panel {
@@ -908,7 +879,40 @@
   .plan-foot {
     scrollbar-width: none;
   }
-  .day-list .day-task button {
-    padding: 10px;
+}
+
+@media (max-width: 1100px) {
+  .system-nav {
+    gap: 6px;
+    padding: 0 9px;
+  }
+  .system-nav nav {
+    gap: 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .system-nav nav button {
+    font-size: 15px;
+    padding: 0 6px;
+  }
+  .system-nav nav svg {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .system-nav {
+    padding: 0 5px;
+    gap: 2px;
+  }
+  .system-nav nav {
+    gap: 1px;
+  }
+  .system-nav nav button {
+    font-size: clamp(11px, 3.2vw, 14px);
+    padding: 0 3px;
+  }
+  .system-nav > button,
+  .user-pop summary {
+    padding: 0 3px;
   }
 }

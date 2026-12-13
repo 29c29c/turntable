@@ -855,7 +855,7 @@ test('planner projects, partial work, timing, automatic reviews and reversible l
   assert.equal(created.statusCode, 200, created.body);
   assert.equal((await write(0, [])).statusCode, 409);
   assert.equal((await call(admin, 'GET', '/planner')).json().entries.length, 0);
-  assert.equal((await call(admin, 'POST', '/planner/' + b.id + '/start')).statusCode, 409);
+  assert.equal((await call(admin, 'POST', '/today/' + b.id + '/continue')).statusCode, 409);
   await select(legacy.id);
   const items = (await call(user, 'GET', '/today')).json().items;
   assert.equal(items.length, 3);
@@ -865,7 +865,7 @@ test('planner projects, partial work, timing, automatic reviews and reversible l
   assert.equal((await write(1, [], [a.id])).statusCode, 409);
   now = new Date(now.getTime() + 70_000);
   await call(user, 'POST', '/today/' + drawn.id + '/return');
-  const restart = await call(user, 'POST', '/planner/' + a.id + '/start');
+  const restart = await draw();
   assert.equal(restart.statusCode, 200);
   now = new Date(now.getTime() + 10_000);
   await call(user, 'POST', '/today/' + drawn.id + '/complete');
@@ -886,11 +886,73 @@ test('planner projects, partial work, timing, automatic reviews and reversible l
   await call(user, 'POST', '/today/' + old.id + '/complete');
   const stats = async () => (await call(user, 'GET', '/stats?year=2026')).json();
   assert.equal((await stats()).distribution[0].seconds, 115);
-  assert.equal((await stats()).totals.completed, 3);
+  assert.equal((await stats()).totals.completed, 2);
+  assert.equal((await stats()).planning.progress.length, 1);
   layout.links = [];
   await write(3, []);
   assert.equal((await stats()).distribution.length, 2);
   assert.equal((await stats()).totals.seconds, 115);
   now = new Date('2026-10-16T04:01:00+08:00');
   assert.equal((await call(user, 'GET', '/today')).json().items[0].review, true);
+  assert.equal((await stats()).totals.completed, 3);
+  assert.equal((await stats()).totals.seconds, 115);
+});
+
+test('manual marks settle exactly once at 04:00, without creating a timer', async () => {
+  const entry = { ...newEntry('只用颜色', dayKey(now), 'col-0'), wheel: false };
+  const write = (revision: number, status: string) =>
+    call(user, 'PATCH', '/planner', {
+      revision,
+      patch: { put: [{ ...entry, status }], remove: [] },
+    });
+  const stats = async () => (await call(user, 'GET', '/stats?year=2026')).json();
+  for (const [i, status] of ['done', 'todo', 'skip', 'done'].entries())
+    assert.equal((await write(i, status)).statusCode, 200);
+  assert.equal(await db.dailyItem.count(), 0);
+  now = new Date('2026-10-14T03:59:59+08:00');
+  assert.equal((await stats()).totals.completed, 0);
+  assert.deepEqual((await stats()).planning.progress, []);
+  now = new Date('2026-10-14T04:00:00+08:00');
+  assert.equal((await write(4, 'todo')).statusCode, 200);
+  const settled = await stats();
+  assert.equal(settled.totals.completed, 1);
+  assert.equal(settled.totals.seconds, 0);
+  assert.equal(settled.planning.progress[0].status, 'done');
+  assert.equal((await stats()).totals.completed, 1);
+});
+
+test('linked schedules follow edits without duplicating completed rounds', async () => {
+  const date = dayKey(now),
+    layout = emptyLayout(),
+    table = randomUUID(),
+    project = 'default-col-0';
+  const rounds = [1, 3, 7, 14].map((days) => ({ days, label: '回顾' + days }));
+  layout.tables.push({ id: table, title: '周期回顾', project, note: '', kind: 'linked', rounds });
+  const root = { ...newEntry('第一次学习', date, 'col-0'), rounds, table, project, status: 'done' };
+  const write = async (revision: number, put: unknown[], remove: string[] = []) => {
+    const res = await call(user, 'PATCH', '/planner', {
+      revision,
+      patch: { layout: revision === 0 ? layout : undefined, put, remove },
+    });
+    assert.equal(res.statusCode, 200, res.body);
+    return res.json().patch.put;
+  };
+  const [, first, ...rest] = await write(0, [root]);
+  assert.equal(rest.length, 3);
+  assert.equal(first.date, '2026-10-14');
+  await write(1, [{ ...first, status: 'done' }]);
+  await write(
+    2,
+    [{ ...root, status: 'todo' }],
+    rest.map((r) => r.id),
+  );
+  const added = await write(3, [root]);
+  assert.equal(added.length, 4);
+  const renamed = await write(4, [{ ...root, title: '更新后' }]);
+  assert.equal(renamed.length, 5);
+  assert.ok(renamed.every((r: { title: string }) => r.title.endsWith('更新后')));
+  const all = (await call(user, 'GET', '/planner')).json().entries;
+  assert.equal(all.length, 5);
+  assert.equal(all.find((r: { id: string }) => r.id === first.id).status, 'done');
+  assert.equal(await db.segment.count(), 0);
 });

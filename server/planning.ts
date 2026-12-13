@@ -27,7 +27,18 @@ const column = z.object({
   project: id.optional(),
   collapsed: z.boolean().optional(),
 });
+const table = z.object({
+  id,
+  title: name,
+  project: id,
+  kind: z.enum(['linked', 'standalone']),
+  note: z.string().max(50000),
+  rounds: rounds.optional(),
+  width: z.number().int().min(80).max(600).optional(),
+});
+export type ReviewTable = z.infer<typeof table>;
 export const layoutSchema = z.object({
+  tables: z.array(table).max(2000).default([]),
   projects: z.array(project).max(1000),
   columns: z.array(column).min(1).max(250),
   deadlines: z.array(z.object({ id, date: iso, title: name, projects: z.array(id) })),
@@ -37,12 +48,15 @@ export const layoutSchema = z.object({
 export const entrySchema = z.object({
   id: z.string().uuid(),
   column: id,
-  date: iso,
+  date: iso.or(z.literal('')),
   title: z.string().trim().min(1).max(4000),
   project: id.optional(),
   note: z.string().max(4000).optional(),
   end: iso.optional(),
-  original: iso,
+  original: iso.or(z.literal('')),
+  table: id.optional(),
+  roundDay: z.number().int().positive().optional(),
+  white: z.boolean().optional(),
   delays: z.number().int().nonnegative().optional(),
   status: z.enum(['todo', 'done', 'skip']),
   finished: iso.optional(),
@@ -65,13 +79,14 @@ export type Entry = z.infer<typeof entrySchema>;
 export type Patch = z.infer<typeof patchSchema>;
 export type Book = { revision: number; layout: Layout; entries: Entry[] };
 export const emptyLayout = (): Layout => ({
-  columns: ['任务 1', '任务 2', '任务 3', '任务 4', '任务 5', '复习', '备注'].map((title, i) => ({
+  columns: ['任务 1', '任务 2', '任务 3', '任务 4', '任务 5'].map((title, i) => ({
     id: 'col-' + i,
     title,
-    width: i === 6 ? 166 : 134,
-    type: i === 5 ? 'review' : i === 6 ? 'note' : 'task',
+    width: 134,
+    type: 'task',
     hidden: false,
   })),
+  tables: [],
   projects: [],
   deadlines: [],
   links: [],
@@ -83,6 +98,26 @@ export const addDays = (date: string, n: number) =>
   new Date(Date.parse(date) + 86400000 * n).toISOString().slice(0, 10);
 export const distance = (a: string, b: string) => (Date.parse(b) - Date.parse(a)) / 86400000;
 export const isTask = (c: Column) => c.type === 'task' || c.type === 'review';
+export function isWork(layout: Layout, e: Entry) {
+  return !!e.source || !!e.table || layout.columns.some((c) => c.id === e.column && isTask(c));
+}
+export function annualColumns(layout: Layout, entries: Entry[]): Column[] {
+  const dated = new Set(entries.filter((e) => e.date).map((e) => e.column));
+  const mapped = layout.tables
+    .filter((t) => t.kind === 'standalone' && dated.has(t.id))
+    .map((t) => ({
+      id: t.id,
+      project: t.project,
+      type: 'review' as const,
+      title: t.title,
+      width: t.width ?? 154,
+      hidden: false,
+    }));
+  return [
+    ...layout.columns.filter((c) => c.type !== 'review' && (c.type !== 'note' || dated.has(c.id))),
+    ...mapped,
+  ];
+}
 export function projectOf(layout: Layout, e: Entry): Project {
   const c = layout.columns.find(
     (c) => c.id === (e.project?.startsWith('default-') ? e.project.slice(8) : e.column),
@@ -104,7 +139,8 @@ export function changeDate(e: Entry, date: string): Entry {
   return {
     ...e,
     date,
-    delays: (e.delays ?? 0) + Number(date > e.date),
+    original: e.original || date,
+    delays: (e.delays ?? 0) + Number(!!e.date && date > e.date),
     ...(e.end ? { end: addDays(e.end, distance(e.date, date)) } : {}),
   };
 }
@@ -120,10 +156,12 @@ export function newEntry(title: string, date: string, column: string): Entry {
   };
 }
 export function reviews(layout: Layout, e: Entry) {
-  const col = layout.columns.find((c) => c.type === 'review');
-  if (!e.rounds || !e.finished || !col) return [];
+  const column = e.table ?? layout.columns.find((c) => c.type === 'review')?.id ?? 'col-5';
+  if (!e.rounds || !e.finished) return [];
   return e.rounds.map(({ days, label }, i) => ({
-    ...newEntry(label + ' · ' + e.title, addDays(e.finished!, days), col.id),
+    ...newEntry(label + ' · ' + e.title, addDays(e.finished!, days), column),
+    table: e.table,
+    roundDay: days,
     project: projectOf(layout, e).id,
     source: e.id,
     note: e.note,
@@ -164,7 +202,9 @@ export function schedule(entries: Entry[], input: Schedule, active?: string): Pa
   const { ids, mode, capacity, start, end, amount } = input;
   const wanted = new Set(ids);
   const movable = entries
-    .filter((e) => wanted.has(e.id) && !e.locked && e.id !== active && e.status === 'todo')
+    .filter(
+      (e) => wanted.has(e.id) && e.date && !e.locked && e.id !== active && e.status === 'todo',
+    )
     .sort(byOrder);
   if (!movable.length) throw Error('请选择可移动的待办任务');
   const put: Entry[] = [],
@@ -190,7 +230,9 @@ export function schedule(entries: Entry[], input: Schedule, active?: string): Pa
     (groups.size > 1 ||
       amount.to <= amount.from ||
       mode !== 'spread' ||
-      movable.some((e) => e.rounds || e.source || e.note || e.project !== movable[0].project))
+      movable.some(
+        (e) => e.table || e.rounds || e.source || e.note || e.project !== movable[0].project,
+      ))
   )
     throw Error('累计模式仅支持同一列、同一项目且没有备注和复习关联的普通任务，请检查进度范围');
   for (const group of groups.values()) {

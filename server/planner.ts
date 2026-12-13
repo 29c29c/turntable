@@ -10,7 +10,7 @@ import {
   entrySchema,
   inWheel,
   iso,
-  isTask,
+  isWork,
   patchSchema,
   projectOf,
   reviews,
@@ -27,7 +27,7 @@ export async function readLayout(tx: Tx, userId: string) {
   const row = await tx.planner.findUnique({ where: { userId } });
   return {
     revision: row?.revision ?? 0,
-    layout: (row?.layout as Layout | undefined) ?? emptyLayout(),
+    layout: row ? { tables: [], ...(row.layout as Omit<Layout, 'tables'>) } : emptyLayout(),
   };
 }
 export async function entriesFor(tx: Tx, userId: string, date?: Prisma.StringFilter | string) {
@@ -59,9 +59,7 @@ export async function syncDay(
   layout: Layout,
 ) {
   const entries = await entriesFor(tx, userId, day.date);
-  const pending = entries.filter(
-    (e) => e.status === 'todo' && layout.columns.some((c) => c.id === e.column && isTask(c)),
-  );
+  const pending = entries.filter((e) => e.status === 'todo' && isWork(layout, e));
   const existing = await tx.dailyItem.findMany({ where: { dayId: day.id, planId: { not: null } } });
   const byId = new Map(existing.map((i) => [i.planId, i]));
   const enabled = new Set(pending.map((e) => e.id));
@@ -101,31 +99,49 @@ async function store(tx: Tx, userId: string, patch: Patch, layout: Layout) {
   if (ids.length) await tx.planEntry.deleteMany({ where: { userId, id: { in: ids } } });
   if (patch.put.length)
     await tx.planEntry.createMany({
-      data: patch.put.map((e) => ({ userId, id: e.id, date: e.date, content: e })),
+      data: patch.put.map((e) => ({
+        userId,
+        id: e.id,
+        sourceId: e.source,
+        date: e.date,
+        content: e,
+      })),
     });
   const result = await tx.planner.upsert({
     where: { userId },
     create: { userId, layout, revision: 1 },
-    update: { layout, revision: { increment: 1 } },
+    update: { layout: patch.layout, revision: { increment: 1 } },
   });
   return result.revision;
+}
+// Keep completed or manually rescheduled rounds when a parent is marked again.
+function missingRounds(layout: Layout, parent: Entry, children: Entry[]) {
+  const seen = new Set(
+    children.map(
+      (e) => e.roundDay ?? parent.rounds?.find((r) => e.title.startsWith(r.label + ' · '))?.days,
+    ),
+  );
+  return reviews(layout, parent)
+    .filter((r) => !seen.has(r.roundDay))
+    .map((r) => entrySchema.parse(r));
 }
 export async function finishPlan(tx: Tx, userId: string, id: string, date: string) {
   const row = await tx.planEntry.findUnique({ where: { userId_id: { userId, id } } });
   if (!row) throw new AppError(409, '计划已发生变化');
   const { layout } = await readLayout(tx, userId);
-  const e: Entry = { ...(row.content as Entry), status: 'done', finished: date };
-  await store(
-    tx,
-    userId,
-    { put: [e, ...reviews(layout, e).map((r) => entrySchema.parse(r))], remove: [] },
-    layout,
-  );
+  const e: Entry = { ...(row.content as Entry), status: 'done', white: undefined, finished: date };
+  const children = e.rounds
+    ? (await tx.planEntry.findMany({ where: { userId, sourceId: id } })).map(
+        (row) => row.content as Entry,
+      )
+    : [];
+  await store(tx, userId, { put: [e, ...missingRounds(layout, e, children)], remove: [] }, layout);
 }
 function checkBook({ entries, layout: l }: Book) {
   const columns = new Map(l.columns.map((c) => [c.id, c]));
   const projects = new Set(l.projects.map((p) => p.id));
   const ids = new Set(entries.map((e) => e.id));
+  const tables = new Map(l.tables.map((t) => [t.id, t]));
   const valid = (id: string) =>
     projects.has(id) || (id.startsWith('default-') && columns.has(id.slice(8)));
   if (
@@ -133,17 +149,23 @@ function checkBook({ entries, layout: l }: Book) {
     projects.size !== l.projects.length ||
     ids.size !== entries.length ||
     l.projects.some((p) => p.id.startsWith('default-')) ||
-    l.columns.filter((c) => c.type === 'review').length !== 1 ||
+    tables.size !== l.tables.length ||
+    l.tables.some((t) => !valid(t.project) || columns.has(t.id)) ||
     !l.columns.some((c) => !c.hidden && c.type === 'task') ||
     l.columns.some((c) => c.project && !projects.has(c.project)) ||
     l.links.some((link) => !projects.has(link.project)) ||
     l.deadlines.some((d) => d.projects.some((id) => !valid(id)))
   )
-    throw new AppError(400, '请保留复习列、至少一个可见任务列，并检查关联的项目');
+    throw new AppError(400, '请保留至少一个可见任务列，并检查复习表和关联项目');
   for (const e of entries) {
     const c = columns.get(e.column);
+    const t = tables.get(e.table ?? '');
     if (
-      !c ||
+      (e.table && (!t || e.project !== t.project)) ||
+      (!c && t?.id !== e.column && !(e.source && !e.table && e.column === 'col-5')) ||
+      (t && (e.source || t.kind === 'standalone' ? e.column !== t.id : c?.type !== 'task')) ||
+      (!e.date && (t?.kind !== 'standalone' || e.source || e.status !== 'todo')) ||
+      (e.source && e.rounds) ||
       (e.project && !valid(e.project)) ||
       (e.source && (!ids.has(e.source) || e.source === e.id)) ||
       (e.end && e.end < e.date)
@@ -185,8 +207,9 @@ export function plannerRoutes(app: FastifyInstance, domain: Domain) {
       if (state.revision !== revision)
         throw new AppError(409, '其他设备已修改年表，请刷新后重新操作');
       // Ordinary cell edits only need the affected rows and any referenced sources.
-      // Structural changes and deletions must validate the surviving references as well.
-      const fullCheck = !!patch.layout || patch.remove.length > 0;
+      // The source index also locates retained rounds on undo or deletion.
+      const fullCheck = !!patch.layout;
+      const parents = patch.put.filter((e) => e.rounds).map((e) => e.id);
       const related = [
         ...new Set(patch.put.flatMap((e) => (e.source ? [e.id, e.source] : [e.id]))),
       ];
@@ -194,7 +217,10 @@ export function plannerRoutes(app: FastifyInstance, domain: Domain) {
         ? await entriesFor(tx, userId)
         : (
             await tx.planEntry.findMany({
-              where: { userId, id: { in: related } },
+              where: {
+                userId,
+                OR: [{ id: { in: related } }, { sourceId: { in: [...parents, ...patch.remove] } }],
+              },
               select: { content: true },
             })
           ).map((r) => r.content as Entry);
@@ -210,64 +236,59 @@ export function plannerRoutes(app: FastifyInstance, domain: Domain) {
           throw new AppError(400, '请检查关联的原任务');
       }
       const date = dayKey(now);
-      const day = await domain.ensureDay(tx, user, now);
+      await domain.ensureDay(tx, user, now);
       const changed = [...patch.remove, ...patch.put.map((e) => e.id)];
       if (new Set(changed).size !== changed.length) throw new AppError(400, '操作包含重复任务');
-      const executions = await tx.dailyItem.findMany({
-        where: { day: { userId }, planId: { in: changed } },
-        include: { day: true },
+      const active = await tx.dailyItem.findFirst({
+        where: {
+          day: { userId, date },
+          planId: { not: null },
+          status: { in: ['RUNNING', 'PAUSED'] },
+        },
       });
-      if (executions.some((i) => i.status === 'RUNNING' || i.status === 'PAUSED'))
-        throw new AppError(409, '请先完成当前计时或返回转盘');
-      const restored = new Set(patch.put.filter((e) => e.source).map((e) => e.source));
-      const extras: Entry[] = [],
-        completed: Prisma.DailyItemCreateManyInput[] = [];
-      const updated = new Map(patch.put.map((e) => [e.id, e]));
-      const undone = executions.filter(
-        (i) => i.status === 'COMPLETED' && updated.get(i.planId!)?.status !== 'done',
-      );
-      if (undone.some((i) => i.day.date !== date))
-        throw new AppError(409, '以往完成的执行记录已保留，不能撤销或删除');
-      if (undone.length)
-        await tx.dailyItem.updateMany({
-          where: { id: { in: undone.map((i) => i.id) } },
-          data: { status: 'PENDING', completedAt: null, selected: false },
-        });
+      // A paint operation changes the plan only. Timed records remain independent.
+      const bySource = new Map<string, Entry[]>();
+      for (const e of applyPatch(before, patch).entries) {
+        if (!e.source) continue;
+        if (!bySource.has(e.source)) bySource.set(e.source, []);
+        bySource.get(e.source)!.push(e);
+      }
+      const edited = new Set(changed);
+      const extras: Entry[] = [];
       for (const e of patch.put) {
-        const prior = original.get(e.id);
+        if (e.status !== 'todo') delete e.white;
         if (e.status !== 'done') {
           delete e.finished;
           continue;
         }
+        const prior = original.get(e.id);
         e.finished = prior?.finished ?? date;
-        if (prior?.status === 'done' || !l.columns.some((c) => c.id === e.column && isTask(c)))
-          continue;
-        if (!restored.has(e.id)) {
-          if (extras.length + patch.put.length + (e.rounds?.length ?? 0) > 25000)
-            throw new AppError(400, '本次复习过多，请分批操作');
-          extras.push(...reviews(l, e).map((r) => entrySchema.parse(r)));
-        }
-        const p = projectOf(l, e);
-        const data = {
-          title: e.title,
-          note: e.note ?? '',
-          color: p.color,
-          projectKey: p.id,
-          review: !!e.source,
-          status: 'COMPLETED',
-          selected: true,
-          completedAt: now,
-        };
-        const existing = executions.find((i) => i.dayId === day.id && i.planId === e.id);
-        if (existing) await tx.dailyItem.update({ where: { id: existing.id }, data });
-        else completed.push({ ...data, dayId: day.id, planId: e.id });
+        if (!e.rounds || !isWork(l, e) || (prior?.status === 'done' && prior.rounds)) continue;
+        if (extras.length + patch.put.length + e.rounds.length > 25000)
+          throw new AppError(400, '本次复习过多，请分批操作');
+        extras.push(...missingRounds(l, e, bySource.get(e.id) ?? []));
       }
-
+      for (const e of patch.put) {
+        const prior = original.get(e.id);
+        if (!prior || e.title === prior.title) continue;
+        for (const child of bySource.get(e.id) ?? []) {
+          if (!edited.has(child.id) && child.title.endsWith(prior.title))
+            extras.push(
+              entrySchema.parse({
+                ...child,
+                title: child.title.slice(0, -prior.title.length) + e.title,
+              }),
+            );
+        }
+      }
       patch.put.push(...extras);
+      if (
+        active?.planId &&
+        (edited.has(active.planId) || extras.some((e) => e.id === active.planId))
+      )
+        throw new AppError(409, '请先完成当前计时或返回转盘');
       checkBook(applyPatch(before, patch));
-      if (completed.length) await tx.dailyItem.createMany({ data: completed });
       const next = await store(tx, userId, patch, l);
-      await syncDay(tx, userId, day, l);
       return { revision: next, patch };
     });
   });

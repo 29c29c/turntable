@@ -2,12 +2,7 @@ import { useEffect, useState, useRef, useCallback } from 'react';
 import { applyPatch, byOrder, inverse, type Book, type Patch } from '../../server/planning';
 import { api, ApiError } from '../api';
 
-export function useBook(
-  today: string,
-  revision: number,
-  notify: (s: string) => void,
-  refresh: () => Promise<void>,
-) {
+export function useBook(today: string, revision: number, notify: (s: string) => void) {
   const [book, setBook] = useState<Book>();
   const current = useRef<Book | undefined>(undefined);
   const [saving, setSaving] = useState(false);
@@ -18,16 +13,8 @@ export function useBook(
     version = useRef(0);
   const load = useCallback(async () => {
     const token = ++version.current;
-    const year = +today.slice(0, 4);
-    const ranges = ['?from=' + year + '-01-01&to=' + year + '-12-31'];
-    if (year > 2000) ranges.push('?to=' + (year - 1) + '-12-31');
-    if (year < 2100) ranges.push('?from=' + (year + 1) + '-01-01');
     try {
-      const books = await Promise.all(ranges.map((r) => api<Book>('/planner' + r)));
-      if (token !== version.current || count.current) return;
-      const data = books.every((b) => b.revision === books[0].revision)
-        ? { ...books[0], entries: books.flatMap((b) => b.entries) }
-        : await api<Book>('/planner');
+      const data = await api<Book>('/planner');
       if (token !== version.current || count.current) return;
       data.entries.sort(byOrder);
       history.current = { undo: [], redo: [] };
@@ -43,7 +30,11 @@ export function useBook(
   }, [load]);
   useEffect(() => {
     if (book && !saving && revision > book.revision) {
-      if (document.querySelector('.plan-panel, .sheet-cell textarea')) {
+      if (
+        document.querySelector(
+          '.plan-panel, .sheet-cell textarea, .reviews input:focus, .reviews textarea:focus',
+        )
+      ) {
         setError('其他设备已修改计划，请重新加载并核对选区');
       } else {
         notify('年表已在其他位置更新，正在同步');
@@ -89,12 +80,11 @@ export function useBook(
           count.current--;
           if (!count.current) {
             setSaving(false);
-            void refresh();
           }
         });
       return queue.current;
     },
-    [notify, refresh],
+    [notify],
   );
   return {
     book,

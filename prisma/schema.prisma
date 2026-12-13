@@ -56,13 +56,14 @@ model Task {
 }
 
 model Day {
-  id          String      @id @default(uuid())
-  userId      String
-  date        String
-  goalTasks   Int?
-  goalMinutes Int?
-  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
-  items       DailyItem[]
+  plannerSnapshot Json?
+  id              String      @id @default(uuid())
+  userId          String
+  date            String
+  goalTasks       Int?
+  goalMinutes     Int?
+  user            User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items           DailyItem[]
 
   @@unique([userId, date])
 }
@@ -153,12 +154,14 @@ model Planner {
 
 // Sparse schedule. Execution snapshots survive rescheduling and deletion.
 model PlanEntry {
-  userId  String
-  user    User   @relation(fields: [userId], references: [id], onDelete: Cascade)
-  id      String
-  date    String
-  content Json
+  sourceId String?
+  userId   String
+  user     User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id       String
+  date     String
+  content  Json
 
   @@id([userId, id])
+  @@index([userId, sourceId])
   @@index([userId, date])
 }

@@ -1,3 +1,4 @@
+import { dayKey } from './day.js';
 import { buildApp } from './app.js';
 import staticFiles from '@fastify/static';
 import { existsSync } from 'node:fs';
@@ -13,8 +14,19 @@ if (existsSync(clientRoot)) {
       : reply.sendFile('index.html'),
   );
 }
+let settledDay = '';
 const maintenance = setInterval(async () => {
   try {
+    const today = dayKey(domain.now());
+    if (settledDay !== today) {
+      const planners = await db.planner.findMany({
+        where: { user: { disabled: false } },
+        select: { userId: true },
+      });
+      for (const { userId } of planners)
+        await domain.locked(userId, (tx, now, user) => domain.ensureDay(tx, user, now));
+      settledDay = today;
+    }
     const userIds = await db.dailyItem.findMany({
       where: { status: { in: ['RUNNING', 'PAUSED'] } },
       select: { day: { select: { userId: true } } },

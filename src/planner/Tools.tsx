@@ -5,7 +5,7 @@ import {
   addDays,
   distance,
   schedule,
-  reviews,
+  isWork,
   projectOf,
   type Entry,
   type Column,
@@ -94,11 +94,7 @@ export function SchedulePanel({
   'layout' | 'save' | 'notify' | 'selected'
 >) {
   const eligible = selected.filter(
-    (e) =>
-      e.status === 'todo' &&
-      !e.locked &&
-      e.id !== active &&
-      layout.columns.some((c) => c.id === e.column && c.type !== 'note' && c.type !== 'stage'),
+    (e) => e.status === 'todo' && !e.locked && e.id !== active && isWork(layout, e),
   );
   const keys = new Set(eligible.map((e) => projectOf(layout, e).id));
   const first = eligible[0]?.date ?? today;
@@ -318,6 +314,8 @@ export function FillPanel({
         ...newEntry(text, d, column.id),
         units: mode === 'range' ? b - a : undefined,
         project: selected[0]?.project,
+        table: selected[0]?.table,
+        rounds: selected[0]?.rounds,
       };
     })
     .filter(
@@ -407,121 +405,6 @@ export function FillPanel({
     </form>
   );
 }
-export function ReviewPanel({ layout, selected, save, notify }: Context) {
-  const [days, setDays] = useState('3,7,14'),
-    [labels, setLabels] = useState(''),
-    [name, setName] = useState(''),
-    [note, setNote] = useState('');
-  const offsets = days
-    .trim()
-    .split(/[,，、\s/]+/)
-    .map(Number);
-  const rounds = offsets.map((days, i) => ({
-    days,
-    label: labels.split(/[,，、]/)[i]?.trim() || '复习 ' + (i + 1),
-  }));
-  const valid =
-    rounds.length <= 30 &&
-    offsets.every(
-      (d, i) => Number.isInteger(d) && d > 0 && d <= 3650 && (!i || d > offsets[i - 1]),
-    );
-  const usable = selected.filter(
-    (e) =>
-      e.status !== 'skip' &&
-      layout.columns.some((c) => c.id === e.column && (c.type === 'task' || c.type === 'review')),
-  );
-  if (!usable.length) return <p>请先选中需要回顾的学习任务，再安排复习。</p>;
-  function apply() {
-    const put: Entry[] = [];
-    for (const e of usable) {
-      const updated = { ...e, rounds, note: note || e.note };
-      put.push(updated, ...reviews(layout, updated));
-    }
-    if (
-      usable.some((e) => e.status === 'done' && e.rounds) &&
-      !confirm('此任务已有复习安排，是否额外生成一轮？')
-    )
-      return;
-    if (name && layout.templates.some((t) => t.title === name)) return notify('模板名称重复');
-    save({
-      put,
-      remove: [],
-      layout: name
-        ? { ...layout, templates: [...layout.templates, { title: name, rounds }] }
-        : undefined,
-    });
-  }
-  return (
-    <>
-      <div className="summary-line">已选 {usable.length} 项 · 从实际完成日计算</div>
-      <div className="tool-wrap">
-        {['3,7,14', '1,3,7', '1,2,7,15,30,60'].map((s) => (
-          <button
-            key={s}
-            onClick={() => {
-              setDays(s);
-              setLabels('');
-            }}
-          >
-            {s.replaceAll(',', ' / ')}
-          </button>
-        ))}
-        {layout.templates.map((t) => (
-          <button
-            key={t.title}
-            onClick={() => {
-              setDays(t.rounds.map((r) => r.days).join(','));
-              setLabels(t.rounds.map((r) => r.label).join(','));
-            }}
-          >
-            {t.title}
-          </button>
-        ))}
-      </div>
-      <label>
-        复习间隔（天）
-        <input value={days} onChange={(e) => setDays(e.target.value)} />
-      </label>
-      <label>
-        每轮名称（可选）
-        <input
-          value={labels}
-          placeholder="回看，整理，重做"
-          onChange={(e) => setLabels(e.target.value)}
-        />
-      </label>
-      <label>
-        错题备注
-        <textarea
-          rows={3}
-          placeholder="可记录题号和易错点"
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-        />
-      </label>
-      <label>
-        另存为模板（可选）
-        <input value={name} onChange={(e) => setName(e.target.value)} />
-      </label>
-      {valid ? (
-        <div className="preview-list">
-          {rounds.map((r) => (
-            <div key={r.days}>
-              <time>+{r.days} 天</time>
-              {r.label}　{addDays(usable[0].finished ?? usable[0].date, r.days)}
-            </div>
-          ))}
-        </div>
-      ) : (
-        <p>请用逗号分隔递增的正整数。</p>
-      )}
-      <small>未完成任务显示预计日期，完成后自动写入复习列。</small>
-      <button className="button primary apply" disabled={!valid} onClick={apply}>
-        安排 {rounds.length} 轮复习
-      </button>
-    </>
-  );
-}
 export function Structure({
   layout,
   save,
@@ -559,7 +442,9 @@ export function Structure({
           : layout.columns;
       save({
         layout: { ...layout, columns, projects: list },
-        put: !edit ? selected.filter((e) => !e.source).map((e) => ({ ...e, project: id })) : [],
+        put: !edit
+          ? selected.filter((e) => !e.source && !e.table).map((e) => ({ ...e, project: id }))
+          : [],
         remove: [],
       });
     } else if (mode === 'ddl') {
@@ -606,7 +491,7 @@ export function Structure({
           <option value="stage">
             {column.type === 'stage' ? '添加阶段区间' : '插入分类 / 阶段列'}
           </option>
-          <option value="note">插入备注列</option>
+
           <option value="ddl">插入 DDL 行</option>
           <option value="project">项目管理</option>
           <option value="columns">管理所有列</option>
