@@ -6,6 +6,8 @@ import { AppError } from './errors.js';
 import { dayKey } from './day.js';
 import {
   applyPatch,
+  columnLabel,
+  isArchived,
   emptyLayout,
   entrySchema,
   inWheel,
@@ -46,7 +48,7 @@ export function groupOf(
   const c = layout.columns.find((c) => 'default-' + c.id === project);
   return {
     groupId: project ?? item.taskId!,
-    groupTitle: p?.title ?? c?.title ?? item.title,
+    groupTitle: p?.title ?? (c ? columnLabel(c) : item.title),
     color: p?.color ?? item.color,
   };
 }
@@ -151,12 +153,15 @@ function checkBook({ entries, layout: l }: Book) {
     l.projects.some((p) => p.id.startsWith('default-')) ||
     tables.size !== l.tables.length ||
     l.tables.some((t) => !valid(t.project) || columns.has(t.id)) ||
-    !l.columns.some((c) => !c.hidden && c.type === 'task') ||
+    l.columns.some((c) => c.archivedOn && c.type !== 'task') ||
+    !l.columns.some((c) => !c.archivedOn && !c.hidden && c.type === 'task') ||
     l.columns.some((c) => c.project && !projects.has(c.project)) ||
     l.links.some((link) => !projects.has(link.project)) ||
     l.deadlines.some((d) => d.projects.some((id) => !valid(id)))
   )
     throw new AppError(400, '请保留至少一个可见任务列，并检查复习表和关联项目');
+  if (l.columns.filter((c) => !c.archivedOn).length > 250)
+    throw new AppError(400, '在用列最多 250 列，请先归档已完成的事项');
   for (const e of entries) {
     const c = columns.get(e.column);
     const t = tables.get(e.table ?? '');
@@ -211,7 +216,10 @@ export function plannerRoutes(app: FastifyInstance, domain: Domain) {
       const fullCheck = !!patch.layout;
       const parents = patch.put.filter((e) => e.rounds).map((e) => e.id);
       const related = [
-        ...new Set(patch.put.flatMap((e) => (e.source ? [e.id, e.source] : [e.id]))),
+        ...new Set([
+          ...patch.remove,
+          ...patch.put.flatMap((e) => (e.source ? [e.id, e.source] : [e.id])),
+        ]),
       ];
       const priorEntries = fullCheck
         ? await entriesFor(tx, userId)
@@ -246,6 +254,18 @@ export function plannerRoutes(app: FastifyInstance, domain: Domain) {
           status: { in: ['RUNNING', 'PAUSED'] },
         },
       });
+      if (active?.planId && patch.layout) {
+        const running = original.get(active.planId);
+        if (running && isArchived(l, running))
+          throw new AppError(409, '这列还有计时中的任务，请先完成或返回转盘');
+      }
+      const archived = new Set(l.columns.filter((c) => c.archivedOn).map((c) => c.id));
+      if (
+        archived.size &&
+        (patch.put.some((e) => archived.has(e.column)) ||
+          changed.some((id) => archived.has(original.get(id)?.column ?? '')))
+      )
+        throw new AppError(409, '请先恢复归档列，再修改其中的任务');
       // A paint operation changes the plan only. Timed records remain independent.
       const bySource = new Map<string, Entry[]>();
       for (const e of applyPatch(before, patch).entries) {

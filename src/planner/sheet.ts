@@ -1,5 +1,6 @@
 import {
   annualColumns,
+  columnLabel,
   addDays,
   distance,
   projectOf,
@@ -64,7 +65,7 @@ export async function exportSheet({ entries, layout }: Book, year: number) {
     index = entryIndex(entries);
   const { deadlines } = layout;
   const columns = annualColumns(layout, entries);
-  const rows = [['日期', '星期', ...columns.map((c) => c.title)]];
+  const rows = [['日期', '星期', ...columns.map(columnLabel)]];
   const labels = { todo: '', done: '✓ ', skip: '− ' };
   const first = year + '-01-01';
   for (let i = 0; i <= distance(first, year + '-12-31'); i++) {

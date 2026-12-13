@@ -1,5 +1,5 @@
 import { readLayout, entriesFor, groupOf, finishPlan, syncDay } from './planner.js';
-import { byOrder, projectOf, isWork, type Entry, type Layout } from './planning.js';
+import { byOrder, projectOf, isWork, isArchived, type Entry, type Layout } from './planning.js';
 import { randomInt } from 'node:crypto';
 import { type PrismaClient, Prisma, type User } from '@prisma/client';
 import { dayKey, nextDayStart, previousDay } from './day.js';
@@ -71,7 +71,8 @@ async function settle(tx: Tx, userId: string, from: string, until: string) {
   const { layout } = await readLayout(tx, userId);
   const groups = new Map<string, Progress[]>();
   for (const e of entries.sort(byOrder)) {
-    if (!isWork(layout, e)) continue;
+    // Archiving a finished column before 04:00 must not discard today's marks.
+    if (!isWork(layout, e) && !(e.status !== 'todo' && isArchived(layout, e))) continue;
     if (!groups.has(e.date)) groups.set(e.date, []);
     groups.get(e.date)!.push(progressRow(layout, e));
   }

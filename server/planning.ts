@@ -21,6 +21,8 @@ const project = z.object({
 const column = z.object({
   id,
   title: name,
+  subject: name.optional(),
+  archivedOn: iso.optional(),
   type: z.enum(['task', 'note', 'stage', 'review']),
   width: z.number().int().min(80).max(600),
   hidden: z.boolean(),
@@ -40,7 +42,7 @@ export type ReviewTable = z.infer<typeof table>;
 export const layoutSchema = z.object({
   tables: z.array(table).max(2000).default([]),
   projects: z.array(project).max(1000),
-  columns: z.array(column).min(1).max(250),
+  columns: z.array(column).min(1).max(2500),
   deadlines: z.array(z.object({ id, date: iso, title: name, projects: z.array(id) })),
   templates: z.array(z.object({ title: name, rounds })),
   links: z.array(z.object({ taskId: z.string().uuid(), project: id })),
@@ -98,8 +100,15 @@ export const addDays = (date: string, n: number) =>
   new Date(Date.parse(date) + 86400000 * n).toISOString().slice(0, 10);
 export const distance = (a: string, b: string) => (Date.parse(b) - Date.parse(a)) / 86400000;
 export const isTask = (c: Column) => c.type === 'task' || c.type === 'review';
+export function columnLabel(c: Column) {
+  return c.subject ? c.subject + ' · ' + c.title : c.title;
+}
+export function isArchived(layout: Layout, e: Entry) {
+  return layout.columns.some((c) => c.id === e.column && !!c.archivedOn);
+}
 export function isWork(layout: Layout, e: Entry) {
-  return !!e.source || !!e.table || layout.columns.some((c) => c.id === e.column && isTask(c));
+  const col = layout.columns.find((c) => c.id === e.column);
+  return col ? !col.archivedOn && isTask(col) : !!e.source || !!e.table;
 }
 export function annualColumns(layout: Layout, entries: Entry[]): Column[] {
   const dated = new Set(entries.filter((e) => e.date).map((e) => e.column));
@@ -114,7 +123,9 @@ export function annualColumns(layout: Layout, entries: Entry[]): Column[] {
       hidden: false,
     }));
   return [
-    ...layout.columns.filter((c) => c.type !== 'review' && (c.type !== 'note' || dated.has(c.id))),
+    ...layout.columns.filter(
+      (c) => !c.archivedOn && c.type !== 'review' && (c.type !== 'note' || dated.has(c.id)),
+    ),
     ...mapped,
   ];
 }
@@ -125,7 +136,7 @@ export function projectOf(layout: Layout, e: Entry): Project {
   return (
     layout.projects.find((p) => p.id === (e.project ?? c?.project)) ?? {
       id: 'default-' + (c?.id ?? e.column),
-      title: c?.title ?? e.title,
+      title: c ? columnLabel(c) : e.title,
       category: '',
       color: '#b7d2ad',
       wheel: true,

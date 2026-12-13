@@ -632,7 +632,7 @@
 .col-edit {
   display: grid;
   align-items: center;
-  grid-template-columns: 1fr repeat(4, 24px);
+  grid-template-columns: minmax(0, 1fr) repeat(5, 23px);
   gap: 5px;
   padding: 10px 0;
   border-bottom: 1px solid var(--rule);
@@ -914,5 +914,110 @@
   .system-nav > button,
   .user-pop summary {
     padding: 0 3px;
+  }
+}
+.planner-bar .create-column {
+  color: #31572e;
+  background: #e6f1e1;
+  border: 1px solid #cedfc6;
+}
+.col-title button:first-child {
+  padding-left: 8px;
+}
+.col-title small {
+  display: block;
+  color: #63745e;
+  font-size: 11px;
+  line-height: 15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+.col-title .column-settings {
+  color: #688362;
+  flex-basis: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.col-title .column-settings:hover {
+  color: #234519;
+  background: #dbead6;
+}
+.column-form textarea {
+  resize: vertical;
+  min-height: 60px;
+  line-height: 1.5;
+}
+.column-form details select {
+  margin-top: 10px;
+}
+.column-form .button,
+.column-action {
+  font-size: 14px;
+  min-height: 40px;
+  border-radius: 6px;
+}
+.column-action {
+  padding: 8px 12px;
+  border: 1px solid #cfddca;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  color: #395e34;
+}
+.column-action:hover,
+.archive-title:hover {
+  background: #f2f7ef;
+}
+.archive-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  border-bottom: 1px solid var(--rule);
+  padding-bottom: 14px;
+}
+.archive-title {
+  text-align: left;
+  overflow-wrap: anywhere;
+  display: grid;
+  gap: 4px;
+  padding: 5px;
+}
+.archive-title strong {
+  font-size: 15px;
+}
+.archive-title strong:before {
+  content: '▸';
+  color: #63775b;
+  margin-right: 6px;
+}
+.archive-title[aria-expanded='true'] strong:before {
+  content: '▾';
+}
+.archive-items {
+  grid-column: 1/-1;
+  max-height: 48vh;
+  overflow-y: auto;
+}
+.archive-items > div {
+  padding: 9px 12px;
+  border-top: 1px solid var(--rule);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.archive-items .done {
+  background: #e6f5e0;
+}
+.archive-items .skip {
+  background: #fff4d5;
+}
+@media (max-width: 700px) {
+  .planner-bar .create-column {
+    grid-area: 1/2;
+    margin-right: 8px;
+    padding: 6px 10px;
   }
 }

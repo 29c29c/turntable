@@ -8,6 +8,7 @@ import {
   type KeyboardEvent,
 } from 'react';
 import {
+  Archive,
   ChevronLeft,
   ChevronRight,
   ChevronDown,
@@ -30,6 +31,7 @@ import {
   distance,
   isWork,
   annualColumns,
+  columnLabel,
   newEntry,
   changeDate,
   projectOf,
@@ -44,6 +46,7 @@ import { entryIndex, parseTable, quote, exportSheet, fillValue, inferStep } from
 import { useBook } from './useBook';
 import { FillPanel, SchedulePanel, Structure, ProjectSelect } from './Tools';
 import { Reviews, TodayList, ReviewPanel } from './Reviews';
+import { ArchivePanel, ColumnForm, revealColumn, taskColumn } from './Columns';
 import { mark, Palette } from './Marks';
 type Props = {
   today: Today;
@@ -59,6 +62,9 @@ const panelTitles = {
   move: '调整排期',
   review: '安排复习',
   insert: '插入',
+  newColumn: '新建列',
+  editColumn: '列设置',
+  archive: '已归档',
   columns: '管理列',
   project: '项目管理',
   ddl: '截止日期',
@@ -159,6 +165,13 @@ function Grid({
     [query, setQuery] = useState(''),
     [picked, setPicked] = useState<string[]>([]);
 
+  const [columnId, setColumnId] = useState<string>();
+  const targetColumn = layout.columns.find((c) => c.id === columnId);
+  const nextColumn = useRef<string | undefined>(undefined);
+  const archives = useMemo(
+    () => new Set(layout.columns.filter((c) => c.archivedOn).map((c) => c.id)),
+    [layout.columns],
+  );
   const [edit, setEdit] = useState<{ point: Point; text: string; entry?: Entry }>();
   const editorClosed = useRef(true);
   const grid = useRef<HTMLDivElement>(null),
@@ -278,6 +291,71 @@ function Grid({
     setBacklog(false);
     setSingle(undefined);
     void save(patch);
+  }
+  function editColumn(c?: Column, insert = false) {
+    setColumnId(c?.id);
+    setPanel(c && !insert ? 'editColumn' : 'newColumn');
+  }
+  function columnForm(editing?: Column, after?: Column) {
+    return (
+      <ColumnForm
+        key={editing?.id ?? after?.id ?? 'new'}
+        layout={layout}
+        editing={editing}
+        after={after}
+        entries={entries}
+        busy={saving}
+        save={saveColumns}
+        archive={archiveColumn}
+        insert={(c) => editColumn(c, true)}
+      />
+    );
+  }
+  function saveColumns(columns: Column[], focusId?: string) {
+    nextColumn.current = focusId;
+    commit({ put: [], remove: [], layout: { ...layout, columns } });
+  }
+  useLayoutEffect(() => {
+    if (!nextColumn.current) return;
+    const col = cols.findIndex((c) => c.id === nextColumn.current);
+    if (col < 0) return;
+    nextColumn.current = undefined;
+    const point = { date: a.date === b.date ? a.date : focus, col };
+    select(point);
+    visible(point);
+    grid.current?.focus({ preventScroll: true });
+  }, [cols]);
+  function archiveColumn(c: Column) {
+    const tasks = entries.filter((e) => e.column === c.id);
+    if (tasks.some((e) => e.id === active)) return notify('请先完成当前计时或返回转盘');
+    const remaining = tasks.filter((e) => e.status === 'todo').length;
+    if (
+      remaining &&
+      !confirm(
+        '「' +
+          columnLabel(c) +
+          '」还有 ' +
+          remaining +
+          ' 项待办。归档将从清单和转盘移出这些待办，已安排的复习继续。确认归档？',
+      )
+    )
+      return;
+    const columns = layout.columns.map((k) => (k.id === c.id ? { ...k, archivedOn: now } : k));
+    if (!columns.some((k) => !k.hidden && !k.archivedOn && k.type === 'task')) {
+      const blank = taskColumn('新事项');
+      columns.push(blank);
+      revealColumn(columns, blank.id);
+    }
+    const pos = cols.findIndex((k) => k.id === c.id);
+    const neighbor = cols[pos + 1] ?? cols[pos - 1];
+    saveColumns(columns, neighbor?.id);
+  }
+  function restoreColumn(c: Column) {
+    const columns = layout.columns.map((k) =>
+      k.id === c.id ? { ...k, hidden: false, archivedOn: undefined } : k,
+    );
+    revealColumn(columns, c.id);
+    saveColumns(columns, c.id);
   }
   const context = { layout, save: commit, date: start, column, selected: tasks, notify, entries };
   function put(data: Entry[]) {
@@ -534,6 +612,11 @@ function Grid({
   }
   function openEntry(e: Entry) {
     const col = cols.findIndex((c) => c.id === e.column);
+    if (archives.has(e.column)) {
+      setColumnId(e.column);
+      setPanel('archive');
+      return;
+    }
     if (col < 0 && (e.table || e.source)) return openReview(e.table ?? '');
     if (col < 0) return notify('请先在管理列中显示该列或展开分类');
     go(e.date, col);
@@ -672,6 +755,14 @@ function Grid({
             今天
           </button>
         </div>
+        <button
+          className="create-column"
+          aria-pressed={panel === 'newColumn'}
+          onClick={() => editColumn()}
+        >
+          <Plus />
+          新建列
+        </button>
         <div className="action-tools">
           <span className="bar-div" />
           <button
@@ -690,11 +781,21 @@ function Grid({
           </button>
           {(['fill', 'move', 'review', 'insert'] as const).map((p) => (
             <button key={p} aria-pressed={panel === p} onClick={() => show(p)}>
-              {p === 'insert' && <Plus />}
               {panelTitles[p]}
               {p === 'insert' && <ChevronDown />}
             </button>
           ))}
+          <button
+            aria-label="已归档"
+            aria-pressed={panel === 'archive'}
+            onClick={() => {
+              setColumnId(undefined);
+              show('archive');
+            }}
+          >
+            <Archive />
+            已归档{archives.size > 0 && ' ' + archives.size}
+          </button>
           <button title="更多操作" aria-label="更多操作" onClick={() => show('more')}>
             <MoreHorizontal />
           </button>
@@ -770,7 +871,7 @@ function Grid({
                     title={
                       c.type === 'review'
                         ? c.title + ' · 双击打开周期复习'
-                        : c.title + ' · 单击选中全年，双击管理列'
+                        : columnLabel(c) + ' · 单击选中全年，双击设置列'
                     }
                     onClick={() => {
                       setA({ date: y + '-01-01', col });
@@ -779,11 +880,26 @@ function Grid({
                       grid.current?.focus({ preventScroll: true });
                     }}
                     onDoubleClick={() =>
-                      c.type === 'review' ? openReview(c.id) : setPanel('columns')
+                      c.type === 'review'
+                        ? openReview(c.id)
+                        : c.type === 'task'
+                          ? editColumn(c)
+                          : setPanel('columns')
                     }
                   >
+                    {c.subject && <small>{c.subject}</small>}
                     {c.title}
                   </button>
+                  {c.type === 'task' && (
+                    <button
+                      className="column-settings"
+                      title="列设置与归档"
+                      aria-label={columnLabel(c) + ' 列设置'}
+                      onClick={() => editColumn(c)}
+                    >
+                      <ChevronDown />
+                    </button>
+                  )}
                   {c.type === 'stage' && (
                     <button
                       title="折叠或展开"
@@ -1044,6 +1160,20 @@ function Grid({
                 <X />
               </button>
             </header>
+            {(panel === 'newColumn' || (panel === 'editColumn' && targetColumn)) &&
+              columnForm(
+                panel === 'editColumn' ? targetColumn : undefined,
+                panel === 'newColumn' ? targetColumn : undefined,
+              )}
+            {panel === 'archive' && (
+              <ArchivePanel
+                layout={layout}
+                entries={entries}
+                busy={saving}
+                restore={restoreColumn}
+                initial={columnId}
+              />
+            )}
             {panel === 'fill' &&
               (column.type === 'review' ? (
                 <p>请在周期复习中添加条目。</p>
@@ -1059,6 +1189,8 @@ function Grid({
             {['insert', 'columns', 'project', 'ddl'].includes(panel) && (
               <Structure
                 {...context}
+                taskForm={columnForm(undefined, column.type === 'review' ? undefined : column)}
+                archive={archiveColumn}
                 initial={panel === 'insert' ? (column.type === 'stage' ? 'stage' : 'task') : panel}
                 save={panel === 'columns' ? (p) => void save(p) : commit}
               />
@@ -1096,6 +1228,9 @@ function Grid({
                   <button onClick={() => remove(selected)}>清空选区</button>
                   <button onClick={() => setPanel('move')}>调整排期</button>
                   <button onClick={() => setPanel('review')}>安排复习</button>
+                  {column.type === 'task' && (
+                    <button onClick={() => editColumn(column)}>列设置与归档</button>
+                  )}
                   <button onClick={() => setPanel('columns')}>管理列</button>
                   <button onClick={() => setPanel('project')}>新建项目</button>
                 </div>
@@ -1140,6 +1275,7 @@ function Grid({
                     .slice(0, 150)
                     .map((e) => (
                       <button className="search-result" key={e.id} onClick={() => openEntry(e)}>
+                        {archives.has(e.column) && '已归档 · '}
                         {e.date}　{e.title}
                       </button>
                     ))}

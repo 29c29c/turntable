@@ -1,8 +1,9 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { Plus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff } from 'lucide-react';
+import { Archive, Plus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff } from 'lucide-react';
 import { api, colors } from '../api';
 import {
   addDays,
+  columnLabel,
   distance,
   schedule,
   isWork,
@@ -414,17 +415,24 @@ export function Structure({
   selected,
   notify,
   initial,
-}: { entries: Entry[]; initial: string } & Context) {
+  archive,
+  taskForm,
+}: {
+  taskForm: React.ReactNode;
+  entries: Entry[];
+  initial: string;
+  archive: (c: Column) => void;
+} & Context) {
   const [mode, setMode] = useState(initial),
     [title, setTitle] = useState(''),
     [when, setWhen] = useState(date),
     [end, setEnd] = useState(selected.at(-1)?.date ?? date),
-    [project, setProject] = useState<string>(),
     [projects, setProjects] = useState<string[]>([]);
   const [category, setCategory] = useState('学习'),
     [wheel, setWheel] = useState(true),
     [color, setColor] = useState(colors[layout.projects.length % colors.length]),
     [edit, setEdit] = useState('');
+  const manageable = layout.columns.filter((c) => !c.archivedOn && c.type !== 'review');
   function update(columns: Column[]) {
     save({ put: [], remove: [], layout: { ...layout, columns } });
   }
@@ -463,13 +471,14 @@ export function Structure({
       save({ put: [{ ...newEntry(title, when, column.id), end }], remove: [] });
     } else {
       const columns = [...layout.columns];
-      columns.splice(columns.findIndex((c) => c.id === column.id) + (mode === 'stage' ? 0 : 1), 0, {
+      const at =
+        column.type === 'review' ? columns.length : columns.findIndex((c) => c.id === column.id);
+      columns.splice(at, 0, {
         id,
         title,
-        project,
-        type: mode as Column['type'],
+        type: 'stage',
         hidden: false,
-        width: mode === 'stage' ? 88 : 134,
+        width: 88,
       });
       update(columns);
     }
@@ -498,7 +507,7 @@ export function Structure({
         </select>
       </label>
       {mode === 'columns' ? (
-        layout.columns.map((c, i) => (
+        manageable.map((c, i) => (
           <div className="col-edit" key={c.id}>
             <input
               aria-label="列名"
@@ -514,12 +523,10 @@ export function Structure({
               <button
                 key={d}
                 title={d < 0 ? '左移' : '右移'}
-                disabled={!layout.columns[i + d]}
+                disabled={!manageable[i + d]}
                 onClick={() => {
-                  const cols = [...layout.columns];
-                  cols.splice(i, 1);
-                  cols.splice(i + d, 0, c);
-                  update(cols);
+                  const other = manageable[i + d];
+                  update(layout.columns.map((k) => (k === c ? other : k === other ? c : k)));
                 }}
               >
                 {d < 0 ? <ChevronUp /> : <ChevronDown />}
@@ -533,6 +540,13 @@ export function Structure({
             >
               {c.hidden ? <EyeOff /> : <Eye />}
             </button>
+            {c.type === 'task' ? (
+              <button title="归档列" aria-label={'归档 ' + c.title} onClick={() => archive(c)}>
+                <Archive />
+              </button>
+            ) : (
+              <span />
+            )}
             {c.type !== 'review' && (
               <button
                 title="删除列"
@@ -552,7 +566,7 @@ export function Structure({
             {c.type === 'task' && (
               <ProjectSelect
                 layout={layout}
-                placeholder="按本列独立统计"
+                placeholder="独立使用，按列统计"
                 value={c.project}
                 onChange={(project) =>
                   update(layout.columns.map((k) => (k === c ? { ...k, project } : k)))
@@ -561,6 +575,8 @@ export function Structure({
             )}
           </div>
         ))
+      ) : mode === 'task' ? (
+        taskForm
       ) : (
         <form onSubmit={submit}>
           {mode === 'project' && (
@@ -594,17 +610,6 @@ export function Structure({
               onChange={(e) => setTitle(e.target.value)}
             />
           </label>
-          {mode === 'task' && (
-            <label>
-              默认项目
-              <ProjectSelect
-                layout={layout}
-                value={project}
-                onChange={setProject}
-                placeholder="按本列独立统计"
-              />
-            </label>
-          )}
           {mode === 'ddl' && (
             <>
               <label>
@@ -616,8 +621,13 @@ export function Structure({
                   onChange={(e) => setWhen(e.target.value)}
                 />
               </label>
-              <h3>关联项目</h3>
-              {layout.projects.map((p) => (
+              <h3>关联事项或项目</h3>
+              {[
+                ...layout.projects,
+                ...manageable
+                  .filter((c) => c.type === 'task' && !c.project)
+                  .map((c) => ({ id: 'default-' + c.id, title: columnLabel(c) })),
+              ].map((p) => (
                 <label key={p.id} className="inline">
                   <input
                     type="checkbox"
@@ -631,7 +641,7 @@ export function Structure({
                   {p.title}
                 </label>
               ))}
-              <small>不选项目时作为全局截止日期。</small>
+              <small>留空时作为全局截止日期。</small>
             </>
           )}
           {stage && <Dates start={when} end={end} setStart={setWhen} setEnd={setEnd} />}

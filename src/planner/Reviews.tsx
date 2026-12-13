@@ -14,6 +14,8 @@ import {
   changeDate,
   newEntry,
   projectOf,
+  columnLabel,
+  isArchived,
   isWork,
   inWheel,
   type Book,
@@ -283,7 +285,7 @@ export function Reviews({
       if (c)
         projects.set(t.project, {
           id: t.project,
-          title: c.title,
+          title: columnLabel(c),
           category: '',
           color: '#b7d2ad',
           wheel: true,
@@ -538,7 +540,7 @@ function ReviewGrid({
           <button
             title={title + ' · 切换完成'}
             aria-label={e.title + ' ' + title}
-            disabled={!e.date}
+            disabled={!e.date || isArchived(layout, e)}
             onClick={() => mark(book, [e], e.status === 'done' ? 'clear' : 'done', save)}
           >
             {e.status === 'done' ? <Check /> : e.status === 'skip' ? <Minus /> : <CircleDashed />}
@@ -634,6 +636,8 @@ function ReviewGrid({
                     <div className="rv-cell">
                       <input
                         aria-label="条目名称"
+                        readOnly={isArchived(layout, e)}
+                        title={isArchived(layout, e) ? '年表原列已归档' : undefined}
                         key={e.title}
                         defaultValue={e.title}
                         onBlur={(ev) => {

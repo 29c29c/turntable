@@ -247,3 +247,68 @@ test('independent homework stays undated until scheduled, maps last, and shares 
     await db.$disconnect();
   }
 });
+
+test('create standalone columns, archive and restore after reload', async ({ page }, info) => {
+  const db = makeTestDb();
+  const user = await seedUser(db, 'columns_' + Date.now());
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  try {
+    await page.goto('/');
+    await page.getByLabel('用户名', { exact: true }).fill(user.username);
+    await page.getByLabel('密码', { exact: true }).fill(fixturePassword);
+    await button('进入个人年表').click();
+    await button('新建列').click();
+    await page.getByLabel('事项名').fill('读新闻\t背单词');
+    await page.getByLabel('科目（可选）').fill('日语');
+    await button('创建 2 列').click();
+    const settings = button('日语 · 读新闻 列设置');
+    await expect(settings).toBeVisible();
+    const cell = page.locator('.now .sheet-cell').nth(5);
+    await cell.dblclick();
+    await page.getByLabel('编辑单元格').fill('第五篇');
+    await page.getByLabel('编辑单元格').press('Enter');
+    await expect(cell).toHaveText('第五篇');
+    await cell.click();
+    await button('绿色 · 已完成').click();
+    await expect(cell).toHaveClass(/done/);
+    await settings.click();
+    await button('归档此列').click();
+    await expect(settings).toHaveCount(0);
+    await expect(button('日语 · 背单词 列设置')).toBeVisible();
+    await page.reload();
+    await button('已归档').click();
+    await page.getByPlaceholder('搜索科目、事项或任务').fill('第五篇');
+    await page.locator('.archive-title').click();
+    await expect(page.locator('.archive-items .done')).toContainText('第五篇');
+    await page.screenshot({
+      path: '/tmp/turntable-' + info.project.name + '-archive.png',
+      scale: 'css',
+    });
+    await button('恢复').click();
+    await expect(cell).toHaveText('第五篇');
+    await expect(cell).toHaveClass(/done/);
+    await settings.click();
+    await button('在右侧新建列').click();
+    await expect(page.getByLabel('科目（可选）')).toHaveValue('日语');
+    await page.getByLabel('事项名').fill('听力');
+    await page.getByLabel('事项名').press('Enter');
+    await expect(page.locator('.col-title').nth(6)).toContainText('听力');
+    await button('新建列').click();
+    await page.getByLabel('事项名').fill('散步');
+    await page.getByLabel('事项名').press('Enter');
+    await expect(button('散步 列设置')).toBeVisible();
+    await button('插入').click();
+    await page.getByRole('combobox', { name: '操作', exact: true }).selectOption('ddl');
+    await page.getByLabel('名称', { exact: true }).fill('新闻阶段截止');
+    await page.getByRole('checkbox', { name: '日语 · 读新闻' }).check();
+    await page.locator('.plan-panel').getByRole('button', { name: '插入' }).click();
+    await expect(page.locator('.ddl-row')).toContainText('新闻阶段截止');
+    expect(errors).toEqual([]);
+  } finally {
+    await page.close();
+    await db.user.delete({ where: { id: user.id } });
+    await db.$disconnect();
+  }
+});
