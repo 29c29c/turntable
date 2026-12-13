@@ -656,9 +656,6 @@
   padding: 10px 0;
   border-bottom: 1px solid var(--rule);
 }
-.col-edit select {
-  grid-column: 1/-1;
-}
 .col-edit button {
   padding: 0;
 }
@@ -968,9 +965,6 @@
   min-height: 60px;
   line-height: 1.5;
 }
-.column-form details select {
-  margin-top: 10px;
-}
 .column-form .button,
 .column-action {
   font-size: 14px;
@@ -1249,4 +1243,93 @@
   .frame-picked .move-grip {
     height: 8px;
   }
+}
+.drag-header {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.drag-header:hover {
+  background: #e1ecdf;
+}
+.col-title[data-moving] {
+  background: #c8dfc3;
+  color: #244f21;
+}
+.col-title[data-moving] .drag-header {
+  cursor: grabbing;
+}
+.col-title[data-drop]::after {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  width: 4px;
+  z-index: 3;
+  background: #3374d4;
+  border-radius: 2px;
+  pointer-events: none;
+}
+.col-title[data-drop='before']::after {
+  left: 0;
+}
+.col-title[data-drop='after']::after {
+  right: 0;
+}
+.column-form .tool-wrap button[aria-pressed='true'] {
+  background: #e3efde;
+  border-color: #8fac85;
+  color: #305727;
+}
+.frame-path {
+  border-left: 4px solid;
+  padding: 8px 10px;
+  font-size: 15px;
+  background: #f5f7f3;
+  overflow-wrap: anywhere;
+}
+.plan-panel button.danger,
+.reviews button.danger {
+  color: #a24034;
+}
+.plan-panel button.danger:hover,
+.reviews button.danger:hover {
+  background: #fdf0ed;
+}
+.plan-panel details summary {
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.sheet-cell.review-projection {
+  cursor: default;
+  background: #f8f8fc;
+  padding: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  justify-content: flex-start;
+}
+.sheet-cell.review-projection button {
+  flex: 1 0 auto;
+  max-width: 100%;
+  color: #655684;
+  background: #f6f3fc;
+  border: 1px dashed #9b8eb8;
+  border-radius: 5px;
+  padding: 3px 6px;
+  font: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sheet-cell.review-projection button:hover {
+  background: #ece6f8;
+  border-color: #655684;
+}
+.col-title.projection-title button {
+  color: #655684;
+}
+.col-title.projection-title button:after {
+  content: ' ↗';
+  font-weight: 400;
 }

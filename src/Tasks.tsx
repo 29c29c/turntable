@@ -1,3 +1,4 @@
+import { projectTitle } from '../server/projectTitle';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Plus, Pencil, Archive, RotateCcw, X, Check } from 'lucide-react';
 import { api, colors, type Task } from './api';
@@ -200,7 +201,7 @@ export default function Tasks({
                   <option value="">不关联年表项目</option>
                   {directory.layout.projects.map((p) => (
                     <option value={p.id} key={p.id}>
-                      {p.title}
+                      {projectTitle(directory.layout, p)}
                     </option>
                   ))}
                 </select>

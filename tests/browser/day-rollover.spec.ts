@@ -123,6 +123,8 @@ test('the wheel, header, default statistics and goals all switch at Beijing 04:0
     expect(errors).toEqual([]);
   } finally {
     await page.close();
+    // The test owns this HTTP server. Close any speculative browser connections too.
+    app.server.closeAllConnections();
     await app.close();
     await db.user.delete({ where: { id: user.id } });
     await db.$disconnect();
@@ -172,6 +174,8 @@ test('open planner marks elapsed dates and months at Beijing 04:00 across years'
     });
   } finally {
     await page.close();
+    // The test owns this HTTP server. Close any speculative browser connections too.
+    app.server.closeAllConnections();
     await app.close();
     await db.user.delete({ where: { id: user.id } });
     await db.$disconnect();

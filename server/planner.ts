@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { syncProjectPaths } from './projectTitle.js';
 import { validateBlocks, assignBlock, blocksByColumn, blockAt } from './blocks.js';
 import type { Prisma } from '@prisma/client';
 import type { FastifyInstance } from 'fastify';
@@ -16,6 +18,7 @@ import {
   isWork,
   patchSchema,
   projectOf,
+  projectTitle,
   reviews,
   schedule,
   scheduleSchema,
@@ -49,7 +52,7 @@ export function groupOf(
   const c = layout.columns.find((c) => 'default-' + c.id === project);
   return {
     groupId: project ?? item.taskId!,
-    groupTitle: p?.title ?? (c ? columnLabel(c) : item.title),
+    groupTitle: p ? projectTitle(layout, p) : c ? columnLabel(c) : item.title,
     color: p?.color ?? item.color,
   };
 }
@@ -156,7 +159,6 @@ function checkBook({ entries, layout: l }: Book) {
     l.tables.some((t) => !valid(t.project) || columns.has(t.id)) ||
     l.columns.some((c) => c.archivedOn && c.type !== 'task') ||
     !l.columns.some((c) => !c.archivedOn && !c.hidden && c.type === 'task') ||
-    l.columns.some((c) => c.project && !projects.has(c.project)) ||
     l.links.some((link) => !projects.has(link.project)) ||
     l.deadlines.some((d) => d.projects.some((id) => !valid(id)))
   )
@@ -250,6 +252,7 @@ export function plannerRoutes(app: FastifyInstance, domain: Domain) {
       const original = new Map(before.entries.map((e) => [e.id, e]));
       const l = patch.layout ?? state.layout;
       if (patch.layout) {
+        syncProjectPaths(state.layout, l);
         const links = l.links.map((link) => link.taskId);
         if (
           links.length &&
@@ -273,16 +276,21 @@ export function plannerRoutes(app: FastifyInstance, domain: Domain) {
         if (running && isArchived(l, running))
           throw new AppError(409, '这列还有计时中的任务，请先完成或返回转盘');
       }
-      if (
-        changed.some((id) => {
-          const prior = original.get(id);
-          return prior && isArchived(l, prior);
-        }) ||
-        patch.put.some((e) => isArchived(l, e))
-      )
-        throw new AppError(409, '请先恢复归档，再修改任务');
+      // Removing a review table (or undoing that removal) may only
+      // change the review link on an archived original, never its content.
+      for (const id of patch.remove) {
+        const prior = original.get(id);
+        if (prior && isArchived(l, prior)) throw new AppError(409, '请先恢复归档，再删除任务');
+      }
+      const withoutReview = ({ table, rounds, ...task }: Entry) => task;
       const ranges = blocksByColumn(l);
       for (const e of patch.put) {
+        const prior = original.get(e.id);
+        if (isArchived(l, e) || (prior && isArchived(l, prior))) {
+          if (!prior || !isDeepStrictEqual(withoutReview(prior), withoutReview(e)))
+            throw new AppError(409, '请先恢复归档，再修改任务');
+          continue;
+        }
         const frame = blockAt(ranges, e.column, e.date);
         if (!frame) continue;
         if ((e.block && e.block !== frame.id) || (e.table && e.project !== frame.project))

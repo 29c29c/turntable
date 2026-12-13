@@ -1,16 +1,14 @@
 import { useMemo, useState } from 'react';
-import { Archive, ArchiveRestore, Plus } from 'lucide-react';
+import { Archive, ArchiveRestore, Plus, Trash2 } from 'lucide-react';
 import { columnLabel, type Column, type Layout, type Entry } from '../../server/planning';
-import { ProjectSelect } from './Tools';
 import { parseTable } from './sheet';
 
-export function taskColumn(title: string, subject?: string, project?: string): Column {
+export function taskColumn(title: string, subject?: string): Column {
   return {
     id: crypto.randomUUID(),
     type: 'task',
     title,
     subject,
-    project,
     width: 134,
     hidden: false,
   };
@@ -28,6 +26,13 @@ export function revealColumn(columns: Column[], id: string) {
   }
 }
 
+function lastSubjectIndex(columns: Column[], subject?: string) {
+  if (!subject) return -1;
+  return columns
+    .map((c) => (c.type === 'task' && !c.archivedOn ? c.subject : undefined))
+    .lastIndexOf(subject);
+}
+
 export function ColumnForm({
   layout,
   editing,
@@ -36,6 +41,7 @@ export function ColumnForm({
   busy,
   save,
   archive,
+  remove,
   insert,
 }: {
   layout: Layout;
@@ -45,18 +51,28 @@ export function ColumnForm({
   busy: boolean;
   save: (columns: Column[], focusId: string) => void;
   archive: (c: Column) => void;
+  remove: (c: Column) => void;
   insert: (c: Column) => void;
 }) {
   const [text, setText] = useState(editing?.title ?? '');
   const [subject, setSubject] = useState(editing?.subject ?? after?.subject ?? '');
-  const [project, setProject] = useState(editing?.project);
+  const [atEnd, setAtEnd] = useState(!after);
   const titles = editing
     ? [text.trim()]
     : parseTable(text)
         .flat()
         .map((s) => s.trim())
         .filter(Boolean);
-  const subjects = [...new Set(layout.columns.map((c) => c.subject).filter(Boolean))];
+  const subjects = [
+    ...new Set(
+      [
+        ...layout.columns.filter((c) => !c.archivedOn && c.type === 'task'),
+        ...layout.projects.filter((p) =>
+          layout.tables.some((t) => t.project === p.id && t.kind === 'standalone'),
+        ),
+      ].flatMap((c) => (c.subject ? [c.subject] : [])),
+    ),
+  ];
   const tasks = editing ? entries.filter((e) => e.column === editing.id) : [];
   const valid = titles.length > 0 && titles.every((t) => t && t.length <= 100);
   return (
@@ -69,23 +85,31 @@ export function ColumnForm({
           const subjectName = subject.trim() || undefined;
           const columns = [...layout.columns];
           if (editing) {
-            save(
-              columns.map((c) =>
-                c.id === editing.id ? { ...c, title: titles[0], subject: subjectName, project } : c,
-              ),
-              editing.id,
-            );
+            const i = columns.findIndex((c) => c.id === editing.id);
+            columns[i] = { ...editing, title: titles[0], subject: subjectName };
+            if (subjectName && subjectName !== editing.subject) {
+              const [moved] = columns.splice(i, 1);
+              const last = lastSubjectIndex(columns, subjectName);
+              columns.splice(last < 0 ? i : last + 1, 0, moved);
+            }
+            save(columns, editing.id);
             return;
           }
-          const added = titles.map((t) => taskColumn(t, subjectName, project));
-          const index = after ? columns.findIndex((c) => c.id === after.id) + 1 : columns.length;
+          const added = titles.map((t) => taskColumn(t, subjectName));
+          const last = lastSubjectIndex(columns, subjectName);
+          const index =
+            last >= 0 && atEnd
+              ? last + 1
+              : after
+                ? columns.findIndex((c) => c.id === after.id) + 1
+                : columns.length;
           columns.splice(index, 0, ...added);
           revealColumn(columns, added[0].id);
           save(columns, added[0].id);
         }}
       >
         <label>
-          事项名
+          任务类型
           {editing ? (
             <input
               autoFocus
@@ -99,7 +123,7 @@ export function ColumnForm({
               rows={2}
               autoFocus
               required
-              placeholder="例如 读新闻"
+              placeholder="例如 听力"
               value={text}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => {
@@ -117,30 +141,43 @@ export function ColumnForm({
         <label>
           科目（可选）
           <input
-            list="column-subjects"
             maxLength={100}
             value={subject}
-            onChange={(e) => setSubject(e.target.value)}
+            onChange={(e) => {
+              setSubject(e.target.value);
+              setAtEnd(true);
+            }}
             placeholder="例如 日语"
           />
         </label>
-        <datalist id="column-subjects">
-          {subjects.map((s) => (
-            <option key={s} value={s} />
-          ))}
-        </datalist>
-        {layout.projects.length > 0 && (
-          <details open={!!editing?.project}>
-            <summary>关联项目（可选）</summary>
-            <ProjectSelect
-              layout={layout}
-              value={project}
-              onChange={setProject}
-              placeholder="独立使用，按列统计"
-            />
-          </details>
+        {subjects.length > 0 && (
+          <div className="tool-wrap" aria-label="已有科目">
+            {subjects.map((s) => (
+              <button
+                key={s}
+                type="button"
+                aria-pressed={subject === s}
+                onClick={() => {
+                  setSubject(s);
+                  setAtEnd(true);
+                }}
+              >
+                {s}
+              </button>
+            ))}
+            <button type="button" aria-pressed={!subject} onClick={() => setSubject('')}>
+              无科目
+            </button>
+          </div>
         )}
-        {titles.some((t) => t.length > 100) && <small>每个事项名最多 100 个字。</small>}
+        {!editing && subjects.includes(subject.trim()) && (
+          <small>
+            {atEnd
+              ? '新列将放到「' + subject.trim() + '」的最右侧。'
+              : '新列将放在当前列右侧。点击科目名可改放到该科目末尾。'}
+          </small>
+        )}
+        {titles.some((t) => t.length > 100) && <small>每个任务类型最多 100 个字。</small>}
         <button className="button primary" disabled={busy || !valid}>
           {editing ? '保存列设置' : titles.length > 1 ? '创建 ' + titles.length + ' 列' : '创建列'}
         </button>
@@ -159,7 +196,10 @@ export function ColumnForm({
             <Archive />
             归档此列
           </button>
-          <small>保留原有记录和后续复习。归档后可在「已归档」查看和恢复。</small>
+          <button className="column-action danger" disabled={busy} onClick={() => remove(editing)}>
+            <Trash2 />
+            删除此列
+          </button>
         </>
       )}
     </>
@@ -205,7 +245,7 @@ export function ArchivePanel({
     <>
       <input
         type="search"
-        placeholder="搜索科目、事项或任务"
+        placeholder="搜索科目、任务类型或内容"
         value={query}
         onChange={(ev) => setQuery(ev.target.value)}
       />

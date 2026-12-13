@@ -8,6 +8,9 @@ import {
   schedule,
   isWork,
   projectOf,
+  projectTitle,
+  type Book,
+  type ProjectBlock,
   type Entry,
   type Column,
   type Layout,
@@ -15,6 +18,7 @@ import {
   type Patch,
   newEntry,
 } from '../../server/planning';
+import { reshape } from '../../server/blocks';
 import { fillValue, inferStep } from './sheet';
 export type Save = (patch: Patch) => void;
 type Context = {
@@ -27,33 +31,6 @@ type Context = {
 };
 const short = (s: string) => s.slice(5).replace('-', '/');
 const uid = () => crypto.randomUUID();
-export function ProjectSelect({
-  layout,
-  value,
-  onChange,
-  placeholder = '沿用列设置',
-}: {
-  layout: Layout;
-  value?: string;
-  onChange: (v: string | undefined) => void;
-  placeholder?: string;
-}) {
-  return (
-    <select
-      aria-label="所属项目"
-      value={value ?? ''}
-      onChange={(e) => onChange(e.target.value || undefined)}
-    >
-      <option value="">{placeholder}</option>
-      {layout.projects.map((p) => (
-        <option key={p.id} value={p.id}>
-          {p.category ? p.category + ' / ' : ''}
-          {p.title}
-        </option>
-      ))}
-    </select>
-  );
-}
 export function Dates({
   start,
   end,
@@ -97,7 +74,14 @@ export function SchedulePanel({
   const eligible = selected.filter(
     (e) => e.status === 'todo' && !e.locked && e.id !== active && isWork(layout, e),
   );
-  const keys = new Set(eligible.map((e) => projectOf(layout, e).id));
+  const groups = new Set(
+    eligible.map((e) =>
+      e.project
+        ? projectOf(layout, e).title
+        : (layout.columns.find((c) => c.id === e.column)?.title ?? '独立任务'),
+    ),
+  );
+  const keys = new Set(eligible.flatMap((e) => [projectOf(layout, e).id, 'default-' + e.column]));
   const first = eligible[0]?.date ?? today;
   const due = layout.deadlines
     .filter((d) => d.date >= first && (!d.projects.length || d.projects.some((k) => keys.has(k))))
@@ -153,8 +137,7 @@ export function SchedulePanel({
   return (
     <>
       <div className="summary-line">
-        {[...new Set(eligible.map((e) => projectOf(layout, e).title))].join('、')} · 已选{' '}
-        {eligible.length} 项
+        {groups.size > 3 ? groups.size + ' 组' : [...groups].join('、')} · 已选 {eligible.length} 项
       </div>
       {(['shift', 'spread', 'capacity'] as const).map((m, i) => (
         <label className="inline" key={m}>
@@ -418,9 +401,15 @@ export function Structure({
   initial,
   archive,
   taskForm,
+  book,
+  range,
+  removeColumn,
   frame,
 }: {
   frame?: Layout['blocks'][number];
+  book: Book;
+  range: Pick<ProjectBlock, 'columns' | 'start' | 'end'>;
+  removeColumn: (c: Column) => void;
   taskForm: React.ReactNode;
   entries: Entry[];
   initial: string;
@@ -451,21 +440,16 @@ export function Structure({
     } else if (mode === 'project') {
       const p = { id, title, category, wheel, color };
       const list = edit
-        ? layout.projects.map((item) => (item.id === edit ? p : item))
+        ? layout.projects.map((item) => (item.id === edit ? { ...item, ...p } : item))
         : [...layout.projects, p];
-      const columns =
-        !edit && !selected.length && column.type === 'task'
-          ? layout.columns.map((c) => (c.id === column.id ? { ...c, project: id } : c))
-          : layout.columns;
-      save({
-        layout: { ...layout, columns, projects: list },
-        put: !edit
-          ? selected
-              .filter((e) => !e.source && !e.table && !e.block)
-              .map((e) => ({ ...e, project: id }))
-          : [],
-        remove: [],
-      });
+      const updated = { ...layout, projects: list };
+      if (edit) save({ layout: updated, put: [], remove: [] });
+      else
+        try {
+          save(reshape({ ...book, layout: updated }, { ...range, project: id, id: uid() }));
+        } catch (err) {
+          notify((err as Error).message);
+        }
     } else if (mode === 'ddl') {
       save({
         layout: {
@@ -522,7 +506,7 @@ export function Structure({
         manageable.map((c, i) => (
           <div className="col-edit" key={c.id}>
             <input
-              aria-label="列名"
+              aria-label="任务类型"
               key={c.title}
               defaultValue={c.title}
               onBlur={(e) => {
@@ -560,30 +544,9 @@ export function Structure({
               <span />
             )}
             {c.type !== 'review' && (
-              <button
-                title="删除列"
-                onClick={() => {
-                  const removed = entries.filter((e) => e.column === c.id);
-                  if (confirm('删除「' + c.title + '」和其中的 ' + removed.length + ' 条记录？'))
-                    save({
-                      put: [],
-                      remove: removed.map((e) => e.id),
-                      layout: { ...layout, columns: layout.columns.filter((k) => k !== c) },
-                    });
-                }}
-              >
+              <button title="删除列" onClick={() => removeColumn(c)}>
                 <Trash2 />
               </button>
-            )}
-            {c.type === 'task' && (
-              <ProjectSelect
-                layout={layout}
-                placeholder="独立使用，按列统计"
-                value={c.project}
-                onChange={(project) =>
-                  update(layout.columns.map((k) => (k === c ? { ...k, project } : k)))
-                }
-              />
             )}
           </div>
         ))
@@ -616,7 +579,7 @@ export function Structure({
               <option value="">新建项目</option>
               {layout.projects.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.title}
+                  {projectTitle(layout, p)}
                 </option>
               ))}
             </select>
@@ -642,11 +605,11 @@ export function Structure({
                   onChange={(e) => setWhen(e.target.value)}
                 />
               </label>
-              <h3>关联事项或项目</h3>
+              <h3>关联任务类型或项目</h3>
               {[
-                ...layout.projects,
+                ...layout.projects.map((p) => ({ ...p, title: projectTitle(layout, p) })),
                 ...manageable
-                  .filter((c) => c.type === 'task' && !c.project)
+                  .filter((c) => c.type === 'task')
                   .map((c) => ({ id: 'default-' + c.id, title: columnLabel(c) })),
               ].map((p) => (
                 <label key={p.id} className="inline">
@@ -714,15 +677,7 @@ export function Structure({
                 />
                 自动加入转盘
               </label>
-              {!edit && (
-                <small>
-                  {selected.length
-                    ? '所选任务将归入新项目。'
-                    : column.type === 'task'
-                      ? '将作为「' + column.title + '」列的默认项目。'
-                      : '保存后可在管理列中关联项目。'}
-                </small>
-              )}
+              {!edit && <small>将用当前选区创建独立项目框。复习需另行安排。</small>}
             </>
           )}
           <button className="button primary">

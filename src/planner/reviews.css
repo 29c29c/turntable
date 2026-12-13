@@ -408,3 +408,147 @@
     gap: 12px;
   }
 }
+
+.reviews aside .rv-create {
+  justify-content: center;
+  width: 100%;
+  color: #355d32;
+  border: 1px solid #cadbc6;
+  background: white;
+  font-weight: 600;
+}
+.rv-subject {
+  margin: 6px 0 18px;
+  overflow-wrap: anywhere;
+}
+.rv-subject summary {
+  cursor: pointer;
+  font-weight: 650;
+  padding: 5px 8px;
+}
+.rv-type {
+  margin: 9px 0 0 14px;
+  border-left: 1px solid #d2dece;
+  padding-left: 6px;
+}
+.rv-type > span {
+  display: block;
+  font-size: 13px;
+  color: #60715d;
+  margin: 2px 0 5px 10px;
+}
+.reviews .rv-type button {
+  width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+  margin-block: 2px;
+}
+.reviews .rv-type button small {
+  font-weight: 400;
+  font-size: 11px;
+}
+.review-editor .rv-switch {
+  margin: 0;
+  gap: 5px;
+  border-bottom: 1px solid var(--rule);
+  padding-bottom: 14px;
+}
+.rv-path label {
+  flex: 1 1 145px;
+  min-width: 0;
+}
+.rv-link {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.rv-link > p {
+  margin-bottom: 0;
+}
+.rv-link select {
+  font: inherit;
+  background: white;
+  border: 1px solid #cdd8ca;
+  border-radius: 6px;
+  padding: 9px;
+  min-width: 0;
+  max-width: 100%;
+  color: inherit;
+}
+.rv-link .tool-wrap {
+  margin: 0;
+}
+.rv-link small {
+  color: #52684e;
+}
+.rv-link .button {
+  justify-self: start;
+}
+.rv-day {
+  background: #f5f8f3;
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 18px 0 0;
+  font-size: 13px;
+  color: #54674f;
+}
+.rv-day .rv-actions {
+  gap: 6px;
+}
+.reviews .rv-day input,
+.reviews .rv-day button:not(.button) {
+  padding: 6px 9px;
+  font-size: 13px;
+}
+.rv-day .rv-due {
+  background: white;
+  color: #31472e;
+  border: 1px solid #d9e2d6;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.rv-due small {
+  color: #687e65;
+  white-space: nowrap;
+}
+.rv-day .rv-due.done {
+  background: #e2eedc;
+}
+.rv-day .rv-due.skip {
+  text-decoration: line-through;
+}
+@media (max-width: 760px) {
+  .rv-subject {
+    margin: 0 6px;
+    flex: none;
+  }
+  .rv-subject[open],
+  .rv-type {
+    display: flex;
+    align-items: center;
+  }
+  .rv-subject summary {
+    font-size: 14px;
+  }
+  .rv-type {
+    margin: 0;
+    gap: 4px;
+  }
+  .rv-type > span {
+    margin: 0 4px;
+  }
+  .reviews .rv-type button {
+    width: auto;
+  }
+  .reviews aside .rv-create {
+    padding: 8px;
+    gap: 4px;
+  }
+}
+.reviews .rv-day input[type='date'],
+.reviews .rv-new input[type='date'] {
+  width: auto;
+}
+.reviews .rv-new input:first-child {
+  width: auto;
+}

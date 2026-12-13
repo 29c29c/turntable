@@ -30,11 +30,12 @@ import {
   addDays,
   distance,
   isWork,
-  annualColumns,
+  annualView,
   columnLabel,
   newEntry,
   changeDate,
   projectOf,
+  projectTitle,
   inWheel,
   type Book,
   type Column,
@@ -54,8 +55,10 @@ import {
 import { NextRow, DraftPanel, BlockForm, ArchivedBlocks, updateDraft, type Draft } from './Blocks';
 import { type Today } from '../api';
 import { entryIndex, parseTable, quote, exportSheet, fillValue, inferStep } from './sheet';
+import { deleteColumn, removeReviews } from './changes';
+import { useHeaderDrag } from './useHeaderDrag';
 import { useBook } from './useBook';
-import { FillPanel, SchedulePanel, Structure, ProjectSelect } from './Tools';
+import { FillPanel, SchedulePanel, Structure } from './Tools';
 import { Reviews, TodayList, ReviewPanel } from './Reviews';
 import { ArchivePanel, ColumnForm, revealColumn, taskColumn } from './Columns';
 import { mark, Palette } from './Marks';
@@ -92,7 +95,13 @@ const short = (s: string) => s.slice(5).replace('-', '/');
 const days = '日一二三四五六';
 export default memo(function Planner(props: Props) {
   const [targetTable, setTargetTable] = useState('');
-  function openReview(id: string) {
+  const [targetDate, setTargetDate] = useState<string>();
+  function chooseTable(id: string) {
+    setTargetTable(id);
+    setTargetDate(undefined);
+  }
+  function openReview(id: string, date?: string) {
+    setTargetDate(date);
     setTargetTable(id);
     props.navigate('review');
   }
@@ -114,7 +123,8 @@ export default memo(function Planner(props: Props) {
         <Page
           {...props}
           targetTable={targetTable}
-          selectTable={setTargetTable}
+          selectTable={chooseTable}
+          targetDate={targetDate}
           openReview={openReview}
           save={state.save}
           book={state.book}
@@ -138,13 +148,7 @@ export default memo(function Planner(props: Props) {
     );
   }
   return (
-    <Grid
-      setTable={setTargetTable}
-      openReview={openReview}
-      {...props}
-      {...state}
-      book={state.book}
-    />
+    <Grid setTable={chooseTable} openReview={openReview} {...props} {...state} book={state.book} />
   );
 });
 function Grid({
@@ -159,17 +163,23 @@ function Grid({
   notify,
   openReview,
   setTable,
-}: Props & { setTable: (id: string) => void; openReview: (id: string) => void } & ReturnType<
-    typeof useBook
-  > & { book: Book }) {
+}: Props & {
+  setTable: (id: string) => void;
+  openReview: (id: string, date?: string) => void;
+} & ReturnType<typeof useBook> & { book: Book }) {
   const { layout } = book,
     now = today.date;
   const currentMonth = now.slice(0, 7);
   const ranges = useMemo(() => blocksByColumn(layout), [layout]);
-  const entries = useMemo(() => {
+  const allEntries = useMemo(() => {
     const hidden = new Set(layout.blocks.filter((k) => k.archivedOn).map((k) => k.id));
     return book.entries.filter((e) => !e.block || !hidden.has(e.block));
   }, [book]);
+  const annual = useMemo(() => annualView(layout, allEntries), [layout, allEntries]);
+  const entries = useMemo(() => {
+    const physical = new Set(layout.columns.filter((c) => c.type !== 'review').map((c) => c.id));
+    return allEntries.filter((e) => !e.source && physical.has(e.column));
+  }, [layout, allEntries]);
   const [frameId, setFrameId] = useState<string>();
   const [draft, setDraft] = useState<{ rowId: string; item?: Draft }>();
   const draftRow = layout.upcoming.find((r) => r.id === draft?.rowId);
@@ -212,12 +222,13 @@ function Grid({
   const [target, setTarget] = useState<Point>();
   const [scroll, setScroll] = useState(0),
     [size, setSize] = useState(900);
-  const cut = useRef<{ text: string; entries: Entry[]; point: Point; cols: Column[] } | undefined>(
-    undefined,
-  );
+  const cut = useRef<
+    | { text: string; entries: Entry[]; point: Point; cols: Column[]; whole?: ProjectBlock }
+    | undefined
+  >(undefined);
   const cols = useMemo(() => {
     let folded = false;
-    return annualColumns(layout, entries).filter((c) => {
+    return annual.columns.filter((c) => {
       if (c.type === 'review') return true;
       if (c.type === 'stage') {
         folded = !!c.collapsed && !c.hidden;
@@ -225,14 +236,14 @@ function Grid({
       }
       return !folded && !c.hidden;
     });
-  }, [layout, entries]);
+  }, [annual]);
   const groups = useMemo(() => {
-    const result: { label: string; width: number }[] = [];
+    const result: { label: string; width: number; first: Column }[] = [];
     for (const c of cols) {
       const label = c.subject || '';
       const last = result.at(-1);
       if (last && label === last.label) last.width += c.width;
-      else result.push({ label, width: c.width });
+      else result.push({ label, width: c.width, first: c });
     }
     return result;
   }, [cols]);
@@ -244,9 +255,36 @@ function Grid({
   const frame = layout.blocks.find((b) => b.id === frameId && !b.archivedOn);
   const frameProject = layout.projects.find((p) => p.id === frame?.project);
   const column = cols[left] ?? layout.columns[0];
+  const range = {
+    start,
+    end,
+    columns: cols
+      .slice(left, right + 1)
+      .filter((c) => c.type !== 'review')
+      .map((c) => c.id),
+  };
+  const atStart = blockAt(ranges, column.id, start);
+  const selectedBox =
+    frame ??
+    (atStart && atStart.end >= end && range.columns.every((id) => atStart.columns.includes(id))
+      ? atStart
+      : undefined);
+  const wholeFrame =
+    frame ??
+    (selectedBox &&
+    selectedBox.start === start &&
+    selectedBox.end === end &&
+    selectedBox.columns.length === range.columns.length
+      ? selectedBox
+      : undefined);
   const index = useMemo(() => entryIndex(entries), [entries]);
   const selected = useMemo(() => {
-    const chosen = new Set(cols.slice(left, right + 1).map((c) => c.id));
+    const chosen = new Set(
+      cols
+        .slice(left, right + 1)
+        .filter((c) => c.type !== 'review')
+        .map((c) => c.id),
+    );
     return entries.filter((e) =>
       frame
         ? e.block === frame.id
@@ -282,7 +320,13 @@ function Grid({
     return result;
   }, [year, layout.deadlines, layout.upcoming]);
   const jump = useRef(now);
-  function go(date: string, col = 0) {
+  function go(
+    date: string,
+    col = Math.max(
+      0,
+      cols.findIndex((c) => c.type !== 'review'),
+    ),
+  ) {
     if (!date || date < '2000-01-01' || date > '2100-12-31') return;
     jump.current = date;
     setYear(+date.slice(0, 4));
@@ -335,24 +379,32 @@ function Grid({
     return () => watcher.disconnect();
   }, []);
   useEffect(() => {
-    if (a.col >= cols.length || b.col >= cols.length) select({ date: start, col: 0 });
-  }, [cols.length]);
+    if (
+      !cols[a.col] ||
+      !cols[b.col] ||
+      cols[a.col].type === 'review' ||
+      cols[b.col].type === 'review'
+    ) {
+      const col = cols.findIndex((c) => c.type !== 'review');
+      if (col >= 0) select({ date: start, col });
+    }
+  }, [cols]);
   useEffect(() => {
     go(now);
   }, [now]);
-  function chooseFrame(f: ProjectBlock) {
+  function chooseFrame(f: ProjectBlock, keepPanel = false) {
     const visible = cols.flatMap((c, i) => (f.columns.includes(c.id) ? [i] : []));
     if (!visible.length) return;
     setFrameId(f.id);
     setA({ date: f.start, col: visible[0] });
     setB({ date: f.end, col: visible.at(-1)! });
-    setPanel(undefined);
+    if (!keepPanel) setPanel(undefined);
     setBacklog(false);
     setSingle(undefined);
-    grid.current?.focus({ preventScroll: true });
+    if (!keepPanel) grid.current?.focus({ preventScroll: true });
   }
   useEffect(() => {
-    if (frame) chooseFrame(frame);
+    if (frame) chooseFrame(frame, true);
     else if (frameId && !saving) setFrameId(undefined);
   }, [frame?.start, frame?.end, frame?.id, frame?.columns.join(','), cols.length, saving]);
   function resizeRange(p: Point) {
@@ -365,7 +417,7 @@ function Grid({
   function resizeFrame(p: Point) {
     if (!frame) return;
     const r = resizeRange(p),
-      columns = cols.slice(r.first, r.last + 1);
+      columns = cols.slice(r.first, r.last + 1).filter((c) => c.type !== 'review');
     if (
       r.first > r.last ||
       r.start > r.end ||
@@ -380,6 +432,20 @@ function Grid({
     } catch (e) {
       notify((e as Error).message);
     }
+  }
+  function editFrame(f?: ProjectBlock) {
+    if (f) chooseFrame(f);
+    setPanel('frame');
+  }
+  function unlink(f: ProjectBlock) {
+    if (f.table || selected.some((e) => e.table)) {
+      if (
+        !confirm('解除项目框将保留任务及已有复习。若要撤回复习，请先在项目框设置中取消。继续解除？')
+      )
+        return;
+    }
+    commit(reshape(book, f, true));
+    setFrameId(undefined);
   }
   function archiveFrame(f: ProjectBlock) {
     if (
@@ -399,7 +465,7 @@ function Grid({
   }
   function commit(patch: Patch) {
     try {
-      if (!patch.layout) patch = followMoves(book, patch, frame?.id);
+      if (!patch.layout) patch = followMoves(book, patch, single ? undefined : wholeFrame?.id);
     } catch (err) {
       return notify((err as Error).message);
     }
@@ -424,9 +490,38 @@ function Grid({
         busy={saving}
         save={saveColumns}
         archive={archiveColumn}
+        remove={removeColumn}
         insert={(c) => editColumn(c, true)}
       />
     );
+  }
+  const headerDrag = useHeaderDrag(grid, layout.columns, saveColumns);
+  function removeColumn(c: Column) {
+    const related = book.entries.filter((e) => e.column === c.id);
+    if (related.some((e) => e.block && layout.blocks.some((b) => b.id === e.block && b.archivedOn)))
+      return notify('这列有已归档的项目框，请先恢复项目框再删除');
+    const patch = deleteColumn(book, c);
+    if (active && patch.remove.includes(active)) return notify('请先结束当前计时或返回转盘');
+    const drafts = layout.upcoming.filter((r) => r.cells.some((k) => k.column === c.id)).length;
+    const frames = layout.blocks.filter((b) => b.columns.includes(c.id)).length;
+    if (
+      !confirm(
+        '删除「' +
+          columnLabel(c) +
+          '」？将移除 ' +
+          related.length +
+          ' 项内容、' +
+          (patch.remove.length - related.length) +
+          ' 条复习记录、' +
+          drafts +
+          ' 个待排计划及仅关联此列的 DDL。涉及 ' +
+          frames +
+          ' 个项目框，跨列框保留其他列。可撤销。',
+      )
+    )
+      return;
+    setFrameId(undefined);
+    commit(patch);
   }
   function saveColumns(columns: Column[], focusId?: string) {
     nextColumn.current = focusId;
@@ -459,12 +554,17 @@ function Grid({
       return;
     const columns = layout.columns.map((k) => (k.id === c.id ? { ...k, archivedOn: now } : k));
     if (!columns.some((k) => !k.hidden && !k.archivedOn && k.type === 'task')) {
-      const blank = taskColumn('新事项');
+      const blank = taskColumn('新任务类型');
       columns.push(blank);
       revealColumn(columns, blank.id);
     }
     const pos = cols.findIndex((k) => k.id === c.id);
-    const neighbor = cols[pos + 1] ?? cols[pos - 1];
+    const neighbor =
+      cols.slice(pos + 1).find((c) => c.type !== 'review') ??
+      cols
+        .slice(0, pos)
+        .reverse()
+        .find((c) => c.type !== 'review');
     saveColumns(columns, neighbor?.id);
   }
   function restoreColumn(c: Column) {
@@ -479,17 +579,6 @@ function Grid({
     commit({ put: data, remove: [] });
   }
   function updateColumn(c: Column, values: Partial<Column>) {
-    if (c.type === 'review') {
-      void save({
-        layout: {
-          ...layout,
-          tables: layout.tables.map((t) => (t.id === c.id ? { ...t, width: values.width } : t)),
-        },
-        put: [],
-        remove: [],
-      });
-      return;
-    }
     void save({
       layout: {
         ...layout,
@@ -501,16 +590,27 @@ function Grid({
   }
   function remove(items: Entry[]) {
     if (!items.length) return;
+    const ids = new Set(items.map((e) => e.id));
+    const rounds = allEntries.filter((e) => e.source && ids.has(e.source) && !ids.has(e.id));
+    if (active && (ids.has(active) || rounds.some((e) => e.id === active)))
+      return notify('请先结束当前计时或返回转盘');
     if (
-      (items.length > 1 || items.some((e) => e.locked || e.status === 'done' || e.source)) &&
-      !confirm('确认清空所选 ' + items.length + ' 项？')
+      (items.length > 1 ||
+        rounds.length ||
+        items.some((e) => e.locked || e.status === 'done' || e.source)) &&
+      !confirm(
+        '确认清空所选 ' +
+          items.length +
+          ' 项' +
+          (rounds.length ? '及关联的 ' + rounds.length + ' 条复习记录' : '') +
+          '？',
+      )
     )
       return;
-    commit({ put: [], remove: items.map((e) => e.id) });
+    commit({ put: [], remove: [...ids, ...rounds.map((e) => e.id)] });
   }
   function begin(p: Point, text?: string, entry?: Entry) {
-    if (cols[p.col]?.type === 'review' && !index.has(p.date + ':' + cols[p.col].id))
-      return notify('请在周期复习中添加独立条目');
+    if (cols[p.col]?.type === 'review') return notify('请在周期复习中添加独立条目');
     const cell = index.get(p.date + ':' + cols[p.col]?.id) ?? [];
     const item = entry ?? cell[0];
     editorClosed.current = false;
@@ -525,6 +625,7 @@ function Grid({
     if (entry && text === entry.title) return;
     if (text)
       put([entry ? { ...entry, title: text } : newEntry(text, point.date, cols[point.col].id)]);
+    else if (entry?.rounds) remove([entry]);
     else if (entry) commit({ put: [], remove: [entry.id] });
   }
   function status(items: Entry[], status: Entry['status']) {
@@ -534,31 +635,52 @@ function Grid({
     return Array.from({ length: distance(start, end) + 1 }, (_, i) =>
       cols
         .slice(left, right + 1)
+        .filter((c) => c.type !== 'review')
         .map((c) =>
           quote((index.get(addDays(start, i) + ':' + c.id) ?? []).map((e) => e.title).join('\n')),
         )
         .join('\t'),
     ).join('\n');
   }
-  function move(items: Entry[], origin: Point, to: Point, source = cols) {
+  function move(items: Entry[], origin: Point, to: Point, source = cols, whole?: ProjectBlock) {
     if (items.some((e) => e.locked || e.id === active))
       return notify('选区包含已锁定或正在计时的任务');
     const delta = distance(origin.date, to.date);
-    if (frame && items === selected) {
-      if (to.col !== origin.col) return notify('请沿原列上下拖动项目框，左右范围可用边角调整');
-      if (!delta) return;
-      const next = { ...frame, start: addDays(frame.start, delta), end: addDays(frame.end, delta) };
-      const updated = { ...layout, blocks: layout.blocks.map((b) => (b === frame ? next : b)) };
+    if (cols[to.col]?.type === 'review') return notify('请移到可编辑的任务列');
+    const writable = cols.filter((c) => c.type !== 'review');
+    const from = source.filter((c) => c.type !== 'review');
+    const offset = writable.indexOf(cols[to.col]) - from.indexOf(source[origin.col]);
+    if (whole) {
+      if (!layout.blocks.includes(whole)) return notify('项目框已变化，请重新选择');
+      if (!delta && !offset) return;
+      const destinations = new Map<string, string>();
+      for (const id of whole.columns) {
+        const at = from.findIndex((c) => c.id === id);
+        const target = writable[at + offset];
+        if (offset && (at < 0 || target?.type !== 'task'))
+          return notify('请将整个项目框移到可见任务列内');
+        destinations.set(id, offset ? target.id : id);
+      }
+      const next = {
+        ...whole,
+        columns: [...destinations.values()],
+        start: addDays(whole.start, delta),
+        end: addDays(whole.end, delta),
+      };
+      const updated = { ...layout, blocks: layout.blocks.map((b) => (b === whole ? next : b)) };
       try {
         validateBlocks(updated);
       } catch (err) {
         return notify((err as Error).message);
       }
-      if (entries.some((e) => e.block !== frame.id && contains(next, e)))
+      if (entries.some((e) => e.block !== whole.id && contains(next, e)))
         return notify('目标已有任务，请先移开或选择其他日期');
       commit({
         layout: updated,
-        put: items.map((e) => changeDate(e, addDays(e.date, delta))),
+        put: items.map((e) => ({
+          ...changeDate(e, addDays(e.date, delta)),
+          column: destinations.get(e.column)!,
+        })),
         remove: [],
       });
       chooseFrame(next);
@@ -566,7 +688,7 @@ function Grid({
     }
     const result: Entry[] = [];
     for (const e of items) {
-      const col = cols[source.findIndex((c) => c.id === e.column) + to.col - origin.col];
+      const col = writable[from.findIndex((c) => c.id === e.column) + offset];
       if (!col) return notify('目标超出可见列');
       if (e.table && col.id !== e.column) return notify('已关联复习表的条目只能在原列内移动');
       if (col.type !== source.find((c) => c.id === e.column)?.type)
@@ -574,7 +696,6 @@ function Grid({
       result.push({
         ...changeDate(e, addDays(e.date, delta)),
         column: col.id,
-        project: e.project ?? layout.columns.find((k) => k.id === e.column)?.project,
       });
     }
     if (
@@ -589,11 +710,12 @@ function Grid({
       const c = cut.current;
       cut.current = undefined;
       if (c.entries.some((e) => !entries.includes(e))) return notify('剪切内容已变化，请重新选择');
-      return move(c.entries, c.point, { date: start, col: left }, c.cols);
+      return move(c.entries, c.point, { date: start, col: left }, c.cols, c.whole);
     }
     const table = parseTable(text);
     if (column.type === 'review') return notify('请从普通任务列开始粘贴');
     const writable = cols.filter((c) => c.type !== 'review');
+    const startIndex = writable.indexOf(column);
     const more: Column[] = [],
       items: Entry[] = [];
     let conflict = false;
@@ -602,7 +724,7 @@ function Grid({
       r.forEach((title, j) => {
         if (!title.trim()) return;
         const date = addDays(start, i);
-        while (left + j >= writable.length + more.length)
+        while (startIndex + j >= writable.length + more.length)
           more.push({
             id: crypto.randomUUID(),
             type: 'task',
@@ -610,7 +732,7 @@ function Grid({
             title: '任务 ' + (writable.length + more.length + 1),
             hidden: false,
           });
-        const c = writable[left + j] ?? more[left + j - writable.length];
+        const c = writable[startIndex + j] ?? more[startIndex + j - writable.length];
         const old = index.get(date + ':' + c.id);
         if (old?.length) conflict = true;
         items.push(newEntry(title, date, c.id));
@@ -628,7 +750,13 @@ function Grid({
     const box = blockAt(ranges, cols[right].id, end);
     if (box) return box.end > end ? fill(box.end) : notify('已到项目框底部，可拖动右下角继续填充');
     let last = end;
-    const neighbours = [cols[left - 1], cols[right + 1]].filter(Boolean);
+    const neighbours = [
+      cols
+        .slice(0, left)
+        .reverse()
+        .find((c) => c.type !== 'review'),
+      cols.slice(right + 1).find((c) => c.type !== 'review'),
+    ].filter((c): c is Column => !!c);
     while (last < '2100-12-31') {
       const date = addDays(last, 1);
       if (
@@ -681,7 +809,7 @@ function Grid({
         resizeFrame(dragEnd.current);
       }
       if (kind === 'fill') fill(dragEnd.current.date);
-      if (kind === 'move') move(selected, dragOrigin.current, dragEnd.current);
+      if (kind === 'move') move(selected, dragOrigin.current, dragEnd.current, cols, wholeFrame);
     }
     function touchMove(ev: PointerEvent) {
       if (ev.pointerType === 'mouse' || !drag.current || !ev.isPrimary) return;
@@ -760,6 +888,10 @@ function Grid({
         date: addDays(b.date, delta ? 0 : key === 'ArrowUp' ? -1 : 1),
         col: Math.min(cols.length - 1, Math.max(0, b.col + delta)),
       };
+      if (delta) {
+        while (cols[p.col]?.type === 'review') p.col += delta;
+        if (!cols[p.col]) return;
+      }
       select(p, e.shiftKey && key !== 'Tab');
       visible(p);
       grid.current?.focus({ preventScroll: true });
@@ -818,7 +950,7 @@ function Grid({
       setPanel('archive');
       return;
     }
-    if (col < 0 && (e.table || e.source)) return openReview(e.table ?? '');
+    if (e.source || e.column === e.table) return openReview(e.table ?? '', e.date);
     if (col < 0) return notify('请先在管理列中显示该列或展开分类');
     go(e.date, col);
     setPanel('detail');
@@ -830,7 +962,7 @@ function Grid({
       <div key={e.id} className="entry-info">
         <strong>{e.title}</strong>
         <small>
-          {e.date}　{projectOf(layout, e).title}　
+          {e.date}　{e.project && projectOf(layout, e).title + '　'}
           {e.status === 'done' ? '已完成' : e.status === 'skip' ? '跳过' : '待办'}
         </small>
         {!!e.delays && (
@@ -844,19 +976,23 @@ function Grid({
           </button>
         )}
         {e.table && (
-          <button className="link" onClick={() => openReview(e.table!)}>
+          <button className="link" onClick={() => openReview(e.table!, e.date)}>
             查看复习表 →
           </button>
         )}
-        {e.rounds && <small>复习间隔 {e.rounds.map((r) => r.days).join(' / ')} 天</small>}
-        {entries
-          .filter((k) => k.source === e.id)
-          .map((k) => (
-            <button className="link" key={k.id} onClick={() => openEntry(k)}>
-              {k.date}　{k.status === 'done' ? '✓ ' : ''}
-              {k.title}
-            </button>
-          ))}
+        {e.rounds && (
+          <details>
+            <summary>复习安排 · {e.rounds.map((r) => r.days).join(' / ')} 天</summary>
+            {allEntries
+              .filter((k) => k.source === e.id)
+              .map((k) => (
+                <button className="link" key={k.id} onClick={() => openEntry(k)}>
+                  {k.date}　{k.status === 'done' ? '✓ ' : ''}
+                  {k.title}
+                </button>
+              ))}
+          </details>
+        )}
         <div className="tool-wrap">
           {task && (
             <button onClick={() => status([e], e.status === 'done' ? 'todo' : 'done')}>
@@ -911,22 +1047,23 @@ function Grid({
               />
               参与转盘
             </label>
-            <form
-              onSubmit={(ev) => {
-                ev.preventDefault();
-                const fd = new FormData(ev.currentTarget);
-                put([{ ...e, note: String(fd.get('note')), title: String(fd.get('title')) }]);
-              }}
-            >
-              <input aria-label="任务内容" name="title" defaultValue={e.title} required />
-              <textarea
-                name="note"
-                aria-label="备注"
-                placeholder="备注或错题"
-                defaultValue={e.note}
-              />
-              <button className="button secondary">保存详情</button>
-            </form>
+            <details>
+              <summary>{e.note ? '查看或编辑备注' : '添加备注或错题'}</summary>
+              <form
+                onSubmit={(ev) => {
+                  ev.preventDefault();
+                  put([{ ...e, note: String(new FormData(ev.currentTarget).get('note')) }]);
+                }}
+              >
+                <textarea
+                  name="note"
+                  aria-label="备注"
+                  placeholder="备注或错题"
+                  defaultValue={e.note}
+                />
+                <button className="button secondary">保存备注</button>
+              </form>
+            </details>
           </>
         )}
       </div>
@@ -980,8 +1117,11 @@ function Grid({
           >
             <Redo2 />
           </button>
-          <button aria-pressed={panel === 'frame'} onClick={() => show('frame')}>
-            框成项目
+          <button
+            aria-pressed={panel === 'frame'}
+            onClick={() => (panel === 'frame' ? setPanel(undefined) : editFrame(selectedBox))}
+          >
+            {selectedBox ? '项目框设置' : '框成项目'}
           </button>
           {(['fill', 'move', 'review', 'insert'] as const).map((p) => (
             <button key={p} aria-pressed={panel === p} onClick={() => show(p)}>
@@ -1051,7 +1191,13 @@ function Grid({
             if (edit) return;
             e.preventDefault();
             const text = copy();
-            cut.current = { text, entries: selected, point: { date: start, col: left }, cols };
+            cut.current = {
+              text,
+              entries: selected,
+              point: { date: start, col: left },
+              cols,
+              whole: wholeFrame,
+            };
             e.clipboardData.setData('text/plain', text);
           }}
           onPaste={(e) => {
@@ -1073,7 +1219,16 @@ function Grid({
                 <div className="subject-band">
                   <span style={{ width: frozen }}>科目</span>
                   {groups.map((g, i) => (
-                    <span key={i} style={{ width: g.width }}>
+                    <span
+                      key={i}
+                      style={{ width: g.width }}
+                      className={g.label && g.first.type !== 'review' ? 'drag-header' : ''}
+                      title={g.label && g.first.type !== 'review' ? '长按拖动整个科目' : undefined}
+                      onContextMenu={(e) => e.preventDefault()}
+                      onPointerDown={(ev) => {
+                        if (g.label && !saving) headerDrag.start(ev, g.first, true);
+                      }}
+                    >
                       {g.label}
                     </span>
                   ))}
@@ -1084,14 +1239,34 @@ function Grid({
                 <span>日期</span>
               </div>
               {cols.map((c, col) => (
-                <div key={c.id} className="col-title" style={{ width: c.width, flexGrow: 1 }}>
+                <div
+                  key={c.id}
+                  className={c.type === 'review' ? 'col-title projection-title' : 'col-title'}
+                  data-header-id={c.type === 'review' ? undefined : c.id}
+                  data-subject={c.subject}
+                  data-moving={headerDrag.moving.includes(c.id) || undefined}
+                  data-drop={headerDrag.drop?.id === c.id ? headerDrag.drop.side : undefined}
+                  style={{ width: c.width, flexGrow: 1 }}
+                >
                   <button
+                    className={c.type === 'review' ? '' : 'drag-header'}
+                    onPointerDown={(ev) => {
+                      if (!saving) headerDrag.start(ev, c);
+                    }}
+                    onContextMenu={(ev) => {
+                      if (c.type === 'task') {
+                        ev.preventDefault();
+                        if (!headerDrag.suppress.current) editColumn(c);
+                      }
+                    }}
                     title={
                       c.type === 'review'
-                        ? c.title + ' · 双击打开周期复习'
-                        : columnLabel(c) + ' · 单击选中全年，双击设置列'
+                        ? c.title + ' · 打开周期复习'
+                        : columnLabel(c) + ' · 长按拖动，双击设置列'
                     }
                     onClick={() => {
+                      if (c.type === 'review') return openReview(c.id);
+                      if (headerDrag.suppress.current) return;
                       setFrameId(undefined);
                       setSingle(undefined);
                       setA({ date: y + '-01-01', col });
@@ -1112,7 +1287,7 @@ function Grid({
                   {c.type === 'task' && (
                     <button
                       className="column-settings"
-                      title="列设置与归档"
+                      title="列设置、归档与删除"
                       aria-label={columnLabel(c) + ' 列设置'}
                       onClick={() => editColumn(c)}
                     >
@@ -1127,27 +1302,29 @@ function Grid({
                       {c.collapsed ? <ChevronRight /> : <ChevronDown />}
                     </button>
                   )}
-                  <span
-                    className="resizer"
-                    onMouseDown={(e) => {
-                      const x = e.clientX,
-                        el = e.currentTarget.parentElement!;
-                      const move = (ev: MouseEvent) => {
-                        el.style.width =
-                          Math.min(600, Math.max(80, c.width + ((ev.clientX - x) * 100) / zoom)) +
-                          'px';
-                      };
-                      window.addEventListener('mousemove', move);
-                      window.addEventListener(
-                        'mouseup',
-                        () => {
-                          window.removeEventListener('mousemove', move);
-                          updateColumn(c, { width: el.offsetWidth });
-                        },
-                        { once: true },
-                      );
-                    }}
-                  />
+                  {c.type !== 'review' && (
+                    <span
+                      className="resizer"
+                      onMouseDown={(e) => {
+                        const x = e.clientX,
+                          el = e.currentTarget.parentElement!;
+                        const move = (ev: MouseEvent) => {
+                          el.style.width =
+                            Math.min(600, Math.max(80, c.width + ((ev.clientX - x) * 100) / zoom)) +
+                            'px';
+                        };
+                        window.addEventListener('mousemove', move);
+                        window.addEventListener(
+                          'mouseup',
+                          () => {
+                            window.removeEventListener('mousemove', move);
+                            updateColumn(c, { width: el.offsetWidth });
+                          },
+                          { once: true },
+                        );
+                      }}
+                    />
+                  )}
                 </div>
               ))}
             </div>
@@ -1224,8 +1401,10 @@ function Grid({
                         }
                         onClick={() => {
                           setFrameId(undefined);
-                          setA({ date, col: 0 });
-                          setB({ date, col: cols.length - 1 });
+                          const editable = cols.flatMap((c, i) => (c.type === 'review' ? [] : [i]));
+                          if (!editable.length) return;
+                          setA({ date, col: editable[0] });
+                          setB({ date, col: editable.at(-1)! });
                           setPanel('detail');
                         }}
                       >
@@ -1235,6 +1414,35 @@ function Grid({
                       </button>
                     </div>
                     {cols.map((c, col) => {
+                      if (c.type === 'review')
+                        return (
+                          <div
+                            key={c.id}
+                            role="gridcell"
+                            aria-readonly="true"
+                            data-date={date}
+                            data-col={col}
+                            className="sheet-cell review-projection"
+                            style={{ width: c.width, flexGrow: 1 }}
+                            onKeyDown={(ev) => ev.stopPropagation()}
+                            onPaste={(ev) => ev.stopPropagation()}
+                            onCopy={(ev) => ev.stopPropagation()}
+                            onCut={(ev) => ev.stopPropagation()}
+                            onMouseEnter={() => {
+                              if (drag.current === 'move') dragEnd.current = { date, col };
+                            }}
+                          >
+                            {annual.links.get(date + ':' + c.id)?.map((link) => (
+                              <button
+                                key={link.project}
+                                title={link.title + ' · 查看 ' + date + ' 的复习安排'}
+                                onClick={() => openReview(link.table, date)}
+                              >
+                                {link.title}
+                              </button>
+                            ))}
+                          </div>
+                        );
                       const point = { date, col };
                       const cell =
                         c.type === 'stage'
@@ -1301,7 +1509,10 @@ function Grid({
                               '--frame': project?.color,
                             } as React.CSSProperties
                           }
-                          title={[project?.title, ...cell.map((t) => t.title)]
+                          title={[
+                            project && projectTitle(layout, project),
+                            ...cell.map((t) => t.title),
+                          ]
                             .filter(Boolean)
                             .join('\n')}
                           onClick={(ev) => {
@@ -1399,6 +1610,11 @@ function Grid({
                                   {boxLeft && box.start === date && (
                                     <button
                                       className="frame-name"
+                                      title="点击选中项目框，双击打开项目框设置"
+                                      onDoubleClick={(ev) => {
+                                        ev.stopPropagation();
+                                        editFrame(box);
+                                      }}
                                       onMouseDown={(ev) => ev.stopPropagation()}
                                       onClick={() => chooseFrame(box)}
                                     >
@@ -1463,14 +1679,19 @@ function Grid({
                                   {cell.length > 1 && (
                                     <button
                                       className="cell-count"
-                                      onClick={() => setPanel('detail')}
+                                      onMouseDown={(ev) => ev.stopPropagation()}
+                                      onClick={() => {
+                                        if (!chosen) select(point);
+                                        setPanel('detail');
+                                      }}
                                     >
                                       +{cell.length - 1}
                                     </button>
                                   )}
                                   {chosen && cell.length === 1 && (
                                     <button
-                                      title="任务详情"
+                                      title={selected.length > 1 ? '批量操作' : '任务详情'}
+                                      onMouseDown={(ev) => ev.stopPropagation()}
                                       className="cell-details"
                                       onClick={() => setPanel('detail')}
                                     >
@@ -1479,7 +1700,7 @@ function Grid({
                                   )}
                                 </>
                               )}
-                              {c.type !== 'review' && chosen && date === end && col === right && (
+                              {chosen && date === end && col === right && (
                                 <button
                                   type="button"
                                   tabIndex={-1}
@@ -1501,7 +1722,7 @@ function Grid({
                               {chosen &&
                                 date === start &&
                                 col === left &&
-                                (frame || selected.length > 0) && (
+                                (wholeFrame || selected.length > 0) && (
                                   <button
                                     type="button"
                                     tabIndex={-1}
@@ -1530,7 +1751,13 @@ function Grid({
         {panel && (
           <aside className="plan-panel" key={panel}>
             <header>
-              <h2>{panelTitles[panel]}</h2>
+              <h2>
+                {panel === 'frame' && frame
+                  ? '项目框设置'
+                  : panel === 'detail' && selected.length > 1
+                    ? '批量操作'
+                    : panelTitles[panel]}
+              </h2>
               <button aria-label="关闭侧栏" onClick={() => setPanel(undefined)}>
                 <X />
               </button>
@@ -1543,7 +1770,13 @@ function Grid({
             {panel === 'frame' && (
               <BlockForm
                 book={book}
-                range={{ start, end, columns: cols.slice(left, right + 1).map((c) => c.id) }}
+                key={frame?.id ?? start + end + range.columns.join(',')}
+                range={frame ?? range}
+                editing={frame}
+                archive={archiveFrame}
+                unlink={unlink}
+                move={() => setPanel('move')}
+                review={() => (frame?.table ? openReview(frame.table) : setPanel('review'))}
                 save={commit}
                 notify={notify}
                 choose={chooseFrame}
@@ -1586,7 +1819,8 @@ function Grid({
             )}
             {panel === 'review' && (
               <ReviewPanel
-                frameId={frame?.id}
+                book={book}
+                frameId={single ? undefined : wholeFrame?.id}
                 selectTable={setTable}
                 key={tasks[0]?.id}
                 {...context}
@@ -1595,6 +1829,9 @@ function Grid({
             {['insert', 'columns', 'project', 'ddl', 'upcoming'].includes(panel) && (
               <Structure
                 {...context}
+                book={book}
+                range={range}
+                removeColumn={removeColumn}
                 frame={frame}
                 taskForm={columnForm(undefined, column.type === 'review' ? undefined : column)}
                 archive={archiveColumn}
@@ -1619,7 +1856,7 @@ function Grid({
                 </button>
                 <hr />
                 <small>
-                  双击编辑，右键查看详情。点击项目名或边框选中整框，拖动上沿移动。右下角下拉填充，双击填到框底，其他三个角调整范围。支持从
+                  长按任务类型或科目名拖动排序。双击编辑，右键查看详情。点击项目名或边框选中整框，拖动上沿移动。右下角下拉填充，双击填到框底，其他三个角调整范围。支持从
                   Excel 粘贴和撤销，Shift + Enter 在格内换行。
                 </small>
               </div>
@@ -1627,45 +1864,90 @@ function Grid({
             {panel === 'detail' && (
               <>
                 <div className="summary-line">
-                  {column.title} · 已选 {selected.length} 项
+                  {frameProject
+                    ? projectTitle(layout, frameProject)
+                    : left === right
+                      ? columnLabel(column)
+                      : right - left + 1 + ' 列'}{' '}
+                  · 已选 {selected.length} 项
                 </div>
                 <div className="tool-wrap">
-                  <button onClick={() => setPanel('frame')}>将选区框成项目</button>
-                  <button onClick={() => status(selected, 'done')}>全部完成</button>
-                  <button onClick={() => status(selected, 'skip')}>全部跳过</button>
-                  <button onClick={() => status(selected, 'todo')}>恢复待办</button>
-                  <button onClick={() => remove(selected)}>清空选区</button>
-                  <button onClick={() => setPanel('move')}>调整排期</button>
-                  <button onClick={() => setPanel('review')}>安排复习</button>
                   {column.type === 'task' && (
-                    <button onClick={() => editColumn(column)}>列设置与归档</button>
+                    <button onClick={() => editFrame(selectedBox)}>
+                      {selectedBox ? '项目框设置' : '将选区框成项目'}
+                    </button>
                   )}
-                  <button onClick={() => setPanel('columns')}>管理列</button>
-                  <button onClick={() => setPanel('project')}>新建项目</button>
+                  {selected.length > 1 && (
+                    <>
+                      <button onClick={() => status(selected, 'done')}>全部完成</button>
+                      <button onClick={() => status(selected, 'skip')}>全部跳过</button>
+                      <button onClick={() => status(selected, 'todo')}>恢复待办</button>
+                      <button onClick={() => show('move')}>调整排期</button>
+                      <button onClick={() => show('review')}>安排复习</button>
+                      <button
+                        onClick={() => {
+                          const locked = !selected.every((e) => e.locked);
+                          put(selected.map((e) => ({ ...e, locked })));
+                        }}
+                      >
+                        {selected.every((e) => e.locked) ? '全部解锁' : '全部锁定'}
+                      </button>
+                      <button onClick={() => remove(selected)}>清空选区</button>
+                    </>
+                  )}
+                  {selected.some((e) => e.rounds && e.column !== e.table) && (
+                    <button
+                      onClick={() => {
+                        if (confirm('取消所选任务的复习并移除各轮记录？年表原任务保留。'))
+                          commit(
+                            removeReviews(
+                              book,
+                              [],
+                              frame,
+                              selected.filter((e) => e.column !== e.table && e.rounds),
+                            ),
+                          );
+                      }}
+                    >
+                      取消复习
+                    </button>
+                  )}
                 </div>
-                {!!selected.length && !selected.some((e) => e.block || e.table || e.source) && (
-                  <ProjectSelect
-                    layout={layout}
-                    value={selected[0].project}
-                    onChange={(project) => put(selected.map((e) => ({ ...e, project })))}
-                  />
-                )}
+                {selected.length === 1 && taskDetail(selected[0])}
                 {column.type !== 'review' && start === end && left === right && (
-                  <form
-                    onSubmit={(ev) => {
-                      ev.preventDefault();
-                      const text = String(new FormData(ev.currentTarget).get('title'));
-                      put([newEntry(text, start, column.id)]);
-                    }}
-                  >
-                    <div className="pair">
-                      <input placeholder="同格新增一份" name="title" required />
-                      <button className="button secondary">添加</button>
-                    </div>
-                  </form>
+                  <>
+                    {selected.length > 1 && (
+                      <details>
+                        <summary>单独处理同格任务</summary>
+                        <select
+                          aria-label="选择同格任务"
+                          value={single ?? ''}
+                          onChange={(ev) => setSingle(ev.target.value || undefined)}
+                        >
+                          <option value="">选择任务</option>
+                          {selected.map((e) => (
+                            <option key={e.id} value={e.id}>
+                              {e.title}
+                            </option>
+                          ))}
+                        </select>
+                        {single && tasks[0] && taskDetail(tasks[0])}
+                      </details>
+                    )}
+                    <form
+                      onSubmit={(ev) => {
+                        ev.preventDefault();
+                        const text = String(new FormData(ev.currentTarget).get('title'));
+                        put([newEntry(text, start, column.id)]);
+                      }}
+                    >
+                      <div className="pair">
+                        <input placeholder="同格新增一份" name="title" required />
+                        <button className="button secondary">添加</button>
+                      </div>
+                    </form>
+                  </>
                 )}
-                {selected.slice(0, 30).map(taskDetail)}
-                {selected.length > 30 && <small>只展示前 30 项，批量操作应用于全部选区。</small>}
               </>
             )}
             {panel === 'find' && (
@@ -1750,17 +2032,10 @@ function Grid({
                 whiteSpace: 'nowrap',
               }}
             >
-              {frameProject.title}
+              {projectTitle(layout, frameProject)}
             </strong>
             <button onClick={() => archiveFrame(frame)}>归档项目框</button>
-            <button
-              onClick={() => {
-                commit(reshape(book, frame, true));
-                setFrameId(undefined);
-              }}
-            >
-              解除项目框
-            </button>
+            <button onClick={() => unlink(frame)}>解除项目框</button>
           </>
         )}
         {selected.some((e) => isWork(layout, e)) && (

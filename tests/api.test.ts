@@ -843,7 +843,13 @@ test('planner projects, partial work, timing, automatic reviews and reversible l
   };
   const layout = emptyLayout();
   layout.projects.push(project);
-  layout.columns[0].project = project.id;
+  layout.blocks.push({
+    id: randomUUID(),
+    project: project.id,
+    columns: ['col-0'],
+    start: date,
+    end: date,
+  });
   layout.links.push({ taskId: legacy.id, project: project.id });
   const a = {
     ...newEntry('第一份', date, 'col-0'),
@@ -972,7 +978,8 @@ test('archive only one column, preserve reviews and history, and restore pending
   const project = 'default-' + col.id;
   layout.tables.push({ id: table, title: '阅读回顾', project, kind: 'linked', note: '', rounds });
   const first = { ...newEntry('第一篇', date, col.id), rounds, table, project, order: 0 };
-  const second = { ...newEntry('第二篇', date, col.id), order: 1 };
+  // Both tasks explicitly belong to the same legacy group, so draw order is deterministic.
+  const second = { ...newEntry('第二篇', date, col.id), project, order: 1 };
   const later = newEntry('第三篇', addDays(date, 1), col.id);
   const marked = { ...newEntry('手动完成', date, col.id), status: 'done' };
   const write = (revision: number, put: unknown[] = []) =>
@@ -1050,7 +1057,7 @@ test('project ranges link new work, protect neighbours and leave undated drafts 
   assert.equal(root.table, table);
   assert.equal(root.project, project);
   assert.deepEqual(root.rounds, rounds);
-  assert.equal((await today())[0].groupTitle, '读新闻');
+  assert.equal((await today())[0].groupTitle, '任务 1-读新闻');
   await write(
     2,
     { layout: { ...layout, blocks: [block, { ...block, id: randomUUID() }] }, put: [], remove: [] },
@@ -1091,4 +1098,180 @@ test('project ranges link new work, protect neighbours and leave undated drafts 
   const stats = (await call(user, 'GET', '/stats?year=2026')).json();
   assert.equal(stats.totals.seconds, 0);
   assert.equal(stats.totals.completed, 1);
+});
+
+test('removing a review table from an archived project keeps annual tasks, including on undo', async () => {
+  const date = dayKey(now);
+  const layout = emptyLayout();
+  const project = randomUUID(),
+    table = randomUUID(),
+    block = randomUUID();
+  const rounds = [{ days: 3, label: '复习' }];
+  Object.assign(layout.columns[0], { subject: '408', title: '王道课程' });
+  layout.projects.push({
+    id: project,
+    title: '计算机网络',
+    wheel: true,
+    color: '#537fc3',
+    category: '学习',
+  });
+  layout.tables.push({ id: table, title: '错题', kind: 'linked', project, note: '', rounds });
+  layout.blocks.push({ id: block, project, table, columns: ['col-0'], start: date, end: date });
+  const root = newEntry('第一章', date, 'col-0');
+  const unframed = newEntry('临时阅读', date, 'col-1');
+  const get = async (): Promise<Book> => (await call(user, 'GET', '/planner')).json();
+  async function write(revision: number, patch: Patch) {
+    const res = await call(user, 'PATCH', '/planner', { revision, patch });
+    assert.equal(res.statusCode, 200, res.body);
+  }
+  await write(0, { layout, put: [root, unframed], remove: [] });
+  const items = (await call(user, 'GET', '/today')).json().items;
+  assert.equal(
+    items.find((i: { planId: string }) => i.planId === root.id).groupTitle,
+    '408-王道课程-计算机网络',
+  );
+  assert.equal(
+    items.find((i: { planId: string }) => i.planId === unframed.id).groupTitle,
+    '临时阅读',
+  );
+  const saved = (await get()).entries.find((e) => e.id === root.id)!;
+  await write(1, { put: [{ ...saved, status: 'done' }], remove: [] });
+  layout.blocks[0].archivedOn = date;
+  await write(2, { layout, put: [], remove: [] });
+  const before = await get();
+  const { removeReviews } = await import('../src/planner/changes.js');
+  const patch = removeReviews(before, layout.tables);
+  await write(3, patch);
+  const after = await get();
+  assert.equal(after.entries.length, 2);
+  assert.equal(after.layout.blocks[0].table, undefined);
+  assert.equal(after.entries.find((e) => e.id === root.id)!.status, 'done');
+  assert.equal(after.layout.tables.length, 0);
+  await write(4, inverse(before, patch));
+  assert.equal((await get()).entries.length, 3);
+});
+
+test('column migration preserves inherited task membership without applying it to new entries', async () => {
+  const { readFileSync } = await import('node:fs');
+  const layout = emptyLayout();
+  const old = randomUUID(),
+    explicit = randomUUID(),
+    date = dayKey(now);
+  layout.projects.push(
+    ...[old, explicit].map((id) => ({
+      id,
+      title: '旧项目',
+      category: '学习',
+      color: '#537fc3',
+      wheel: true,
+    })),
+  );
+  Object.assign(layout.columns[0], { project: old });
+  await db.planner.create({ data: { userId: user.id, layout } });
+  const a = newEntry('继承', date, 'col-0'),
+    b = { ...newEntry('显式指定', date, 'col-0'), project: explicit };
+  await db.planEntry.createMany({
+    data: [a, b].map((e) => ({ userId: user.id, id: e.id, date, content: e })),
+  });
+  const sql = readFileSync(
+    new URL('../prisma/migrations/202612130004_column_categories/migration.sql', import.meta.url),
+    'utf8',
+  );
+  const commands = sql
+    .slice(sql.indexOf('BEGIN;') + 6, sql.indexOf('COMMIT;'))
+    .split(';')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  await db.$transaction(commands.map((cmd) => db.$executeRawUnsafe(cmd)));
+  const after = (await call(user, 'GET', '/planner')).json() as Book;
+  assert.equal(after.revision, 1);
+  assert.equal('project' in after.layout.columns[0], false);
+  assert.equal(after.entries.find((e) => e.id === a.id)?.project, old);
+  assert.equal(after.entries.find((e) => e.id === b.id)?.project, explicit);
+  assert.deepEqual(
+    after.layout.columns.map((c) => c.id),
+    layout.columns.map((c) => c.id),
+  );
+  const c = newEntry('新任务', date, 'col-0');
+  assert.equal(
+    (await call(user, 'PATCH', '/planner', { revision: 1, patch: { put: [c], remove: [] } }))
+      .statusCode,
+    200,
+  );
+  const items = (await call(user, 'GET', '/today')).json().items;
+  assert.equal(items.find((i: { planId: string }) => i.planId === c.id).groupTitle, c.title);
+});
+
+test('independent reviews share a type column, keep their own stable project IDs and follow renames', async () => {
+  const { annualView } = await import('../server/planning.js');
+  const layout = emptyLayout(),
+    date = dayKey(now);
+  Object.assign(layout.columns[0], { subject: '408', title: '作业' });
+  Object.assign(layout.columns[1], { subject: '408', title: '课程' });
+  const projects = ['数据结构课本', '计网'].map((title) => ({
+    id: randomUUID(),
+    subject: '408',
+    taskType: '作业',
+    title,
+    category: '学习',
+    color: '#537fc3',
+    wheel: true,
+  }));
+  layout.projects = projects;
+  layout.tables = [0, 0, 1].map((i, n) => ({
+    id: randomUUID(),
+    kind: 'standalone',
+    title: '明细' + n,
+    note: '',
+    project: projects[i].id,
+  }));
+  const put = layout.tables.map((t, n) => ({
+    ...newEntry('P' + n, date, t.id),
+    table: t.id,
+    project: t.project,
+  }));
+  const write = async (revision: number, patch: Patch) => {
+    const r = await call(user, 'PATCH', '/planner', { revision, patch });
+    assert.equal(r.statusCode, 200, r.body);
+    return (await call(user, 'GET', '/planner')).json() as Book;
+  };
+  const book = await write(0, { layout, put, remove: [] });
+  const { columns, links } = annualView(book.layout, book.entries);
+  assert.equal(columns.length, 6);
+  assert.equal(columns[1].type, 'review');
+  assert.equal(columns[2].title, '课程');
+  assert.deepEqual(
+    links
+      .get(date + ':' + columns[1].id)
+      ?.map((x) => x.title)
+      .sort(),
+    projects.map((x) => x.title).sort(),
+  );
+  const today = async () => (await call(user, 'GET', '/today')).json().items;
+  assert.equal((await today()).length, 3);
+  const { item, today: wheel } = (await draw()).json();
+  const drawn = wheel.items.find((i: { id: string }) => i.id === item.id);
+  const project = projects.find((p) => p.id === drawn.groupId)!;
+  assert.equal(drawn.groupTitle, '408-作业-' + project.title);
+  now = new Date(now.getTime() + 72000);
+  await call(user, 'POST', '/today/' + drawn.id + '/complete');
+  now = nextDayStart(date);
+  await today();
+  const settled: Book = (await call(user, 'GET', '/planner')).json();
+  settled.layout.columns[0].title = '课后习题';
+  const renamed = await write(settled.revision, { layout: settled.layout, put: [], remove: [] });
+  assert.equal(annualView(renamed.layout, renamed.entries).columns[1].title, '课后习题');
+  const stats = (await call(user, 'GET', '/stats?year=2026')).json();
+  assert.equal(stats.distribution[0].title, '408-课后习题-' + project.title);
+  assert.equal(stats.distribution[0].seconds, 72);
+  assert.equal(
+    stats.planning.progress.find((r: { id: string }) => r.id === drawn.planId).project,
+    '408-课后习题-' + project.title,
+  );
+  renamed.layout.columns.shift();
+  const kept = await write(renamed.revision, { layout: renamed.layout, put: [], remove: [] });
+  const after = annualView(kept.layout, kept.entries);
+  assert.equal(after.columns[1].type, 'review');
+  assert.equal(after.columns[1].title, '课后习题');
+  assert.equal(kept.entries.length, 3);
 });

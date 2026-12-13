@@ -133,7 +133,7 @@ test('drag handle, DDL row, stage column, project assignment and restoration', a
     await button('插入').click();
     await page.getByRole('combobox', { name: '操作', exact: true }).selectOption('ddl');
     await page.getByLabel('名称', { exact: true }).fill('模拟训练截止');
-    await page.getByLabel('模拟训练', { exact: true }).check();
+    await page.getByLabel('任务 1-模拟训练', { exact: true }).check();
     await page.locator('.plan-panel').getByRole('button', { name: '插入' }).click();
     await expect(page.locator('.ddl-row')).toContainText('模拟训练截止');
     await cell(0).click();
@@ -161,9 +161,7 @@ test('drag handle, DDL row, stage column, project assignment and restoration', a
   }
 });
 
-test('independent homework stays undated until scheduled, maps last, and shares marks and delays', async ({
-  page,
-}, info) => {
+test('independent homework maps by subject and type, read-only by day', async ({ page }, info) => {
   const db = makeTestDb();
   const user = await seedUser(db, 'homework_' + Date.now());
   const button = (name: string) => page.getByRole('button', { name, exact: true });
@@ -173,18 +171,28 @@ test('independent homework stays undated until scheduled, maps last, and shares 
     await page.getByLabel('密码', { exact: true }).fill(fixturePassword);
     await button('进入个人年表').click();
     const date = (await page.locator('.now .sheet-cell').first().getAttribute('data-date'))!;
+    await button('任务 1 列设置').click();
+    await page.getByRole('textbox', { name: '任务类型', exact: true }).fill('作业');
+    await page.getByLabel('科目（可选）').fill('408');
+    await button('保存列设置').click();
+    await expect(button('408 · 作业 列设置')).toBeVisible();
     await button('周期复习').click();
-    await page.getByLabel('项目名称').fill('408');
+    await button('新建复习项目').click();
+    await page.getByLabel('科目', { exact: true }).fill('408');
+    await page.getByLabel('任务类型', { exact: true }).fill('作业');
+    await page.getByLabel('项目名称').fill('数据结构课本');
+    await page.getByLabel('复习间隔（选填）').fill('1/3/7');
     await button('创建项目').click();
-    await page.getByLabel('表名', { exact: true }).fill('课后作业');
-    await button('创建表').click();
+    await expect(page.locator('.reviews h1')).toHaveText('408-作业-数据结构课本');
+    await expect(page.locator('.rv-subject summary')).toHaveText('408');
+    await expect(page.locator('.rv-type > span')).toHaveText('作业');
     await page.getByLabel('新条目').fill('第二章作业');
     await button('添加条目').click();
     const when = page.getByLabel('第二章作业 日期');
     await expect(when).toHaveValue('');
     await page.getByLabel('本表备注').fill('检查第六题');
     await button('个人年表').click();
-    await expect(page.locator('.sheet-head')).not.toContainText('课后作业');
+    await expect(page.locator('.projection-title')).toHaveCount(0);
     await button('今日清单').click();
     await expect(page.locator('.checklist')).not.toContainText('第二章作业');
     await button('周期复习').click();
@@ -200,39 +208,49 @@ test('independent homework stays undated until scheduled, maps last, and shares 
     await button('今日清单').click();
     await expect(page.locator('.checklist')).toContainText('第二章作业');
     await button('个人年表').click();
-    await expect(page.locator('.col-title').last()).toContainText('课后作业');
+    const head = page.locator('.col-title');
+    await expect(head.nth(1)).toHaveClass(/projection-title/);
+    await expect(head.nth(2)).toHaveText('任务 2');
     const cell = (n: number) =>
-      page.locator('[data-date="' + addDays(date, n) + '"][data-col="5"]');
-    await cell(0).click();
-    for (const [label, style] of [
-      ['绿色 · 已完成', 'done'],
-      ['黄色 · 跳过', 'skip'],
-      ['白色 · 待办', 'white'],
-    ]) {
-      await button(label).click();
-      await expect(cell(0)).toHaveClass(new RegExp(style));
-    }
-    await button('取消颜色').click();
-    await expect(cell(0)).not.toHaveClass(/white/);
-    if (info.project.name === 'desktop') {
-      const grip = await page.locator('.move-grip').boundingBox();
-      const dest = await cell(1).boundingBox();
-      await page.mouse.move(grip!.x + 7, grip!.y + 3);
-      await page.mouse.down();
-      await page.mouse.move(dest!.x + 11, dest!.y + 20, { steps: 8 });
-      await page.mouse.up();
-    } else {
-      await button('调整排期').click();
-      await button('应用调整').click();
-    }
-    await expect(cell(1)).toContainText('第二章作业');
-    await button('周期复习').click();
-    await expect(when).toHaveValue(addDays(date, 1));
+      page.locator('[data-date="' + addDays(date, n) + '"][data-col="1"]');
+    await expect(cell(0)).toHaveText('数据结构课本');
+    await expect(cell(0)).toHaveAttribute('aria-readonly', 'true');
+    await expect(cell(0).locator('button')).toHaveCSS('border-top-style', 'dashed');
+    await expect(cell(0).locator('.move-grip,.handle,.cell-details')).toHaveCount(0);
+    await cell(0).getByText('数据结构课本').click();
+    await expect(page.locator('.rv-day')).toContainText('第二章作业');
     await when.fill('');
     await expect(page.getByText('已保存', { exact: true })).toBeVisible();
     await button('个人年表').click();
-    await expect(page.locator('.sheet-head')).not.toContainText('课后作业');
+    await expect(page.locator('.projection-title')).toHaveCount(0);
     await button('周期复习').click();
+    await when.fill(date);
+    await button('第二章作业 待办').click();
+    await expect(page.getByLabel('复习 1 · 第二章作业 日期')).toHaveValue(addDays(date, 1));
+    await page.getByLabel('新条目').fill('P33');
+    await page.getByLabel('安排日期（可空）').fill(addDays(date, 1));
+    await button('添加条目').click();
+    await expect(page.getByLabel('条目名称')).toHaveCount(2);
+    await button('个人年表').click();
+    await expect(cell(1)).toHaveText('数据结构课本');
+    await expect(cell(1).locator('button')).toHaveCount(1);
+    if (info.project.name === 'desktop') {
+      await button('更多操作').click();
+      const file = page.waitForEvent('download');
+      await button('导出 ' + date.slice(0, 4) + ' 年 Excel').click();
+      const path = await (await file).path();
+      const sheets = xlsx.read(readFileSync(path)).Sheets;
+      const annual = xlsx.utils.sheet_to_csv(sheets['个人年表']);
+      expect(annual).toContain('数据结构课本');
+      expect(annual).not.toContain('第二章作业');
+      expect(xlsx.utils.sheet_to_csv(sheets['明细'])).toContain('第二章作业');
+      await page.keyboard.press('Escape');
+    }
+    await cell(1).locator('button').click();
+    await expect(page.getByLabel('查看日期')).toHaveValue(addDays(date, 1));
+    await expect(page.locator('.rv-day')).toContainText('任务P33');
+    await expect(page.locator('.rv-day')).toContainText('复习第二章作业');
+    await page.screenshot({ path: '/tmp/tt-review-' + info.project.name + '.png', scale: 'css' });
     await button('复习模板').click();
     await page.getByLabel('模板名称').fill('长线');
     await page.getByLabel('间隔天数').fill('/1/3/7/14');
@@ -260,7 +278,7 @@ test('create standalone columns, archive and restore after reload', async ({ pag
     await page.getByLabel('密码', { exact: true }).fill(fixturePassword);
     await button('进入个人年表').click();
     await button('新建列').click();
-    await page.getByLabel('事项名').fill('读新闻\t背单词');
+    await page.getByRole('textbox', { name: '任务类型', exact: true }).fill('读新闻\t背单词');
     await page.getByLabel('科目（可选）').fill('日语');
     await button('创建 2 列').click();
     const settings = button('日语 · 读新闻 列设置');
@@ -279,7 +297,7 @@ test('create standalone columns, archive and restore after reload', async ({ pag
     await expect(button('日语 · 背单词 列设置')).toBeVisible();
     await page.reload();
     await button('已归档').click();
-    await page.getByPlaceholder('搜索科目、事项或任务').fill('第五篇');
+    await page.getByPlaceholder('搜索科目、任务类型或内容').fill('第五篇');
     await page.locator('.archive-title').click();
     await expect(page.locator('.archive-items .done')).toContainText('第五篇');
     await page.screenshot({
@@ -292,12 +310,12 @@ test('create standalone columns, archive and restore after reload', async ({ pag
     await settings.click();
     await button('在右侧新建列').click();
     await expect(page.getByLabel('科目（可选）')).toHaveValue('日语');
-    await page.getByLabel('事项名').fill('听力');
-    await page.getByLabel('事项名').press('Enter');
+    await page.getByRole('textbox', { name: '任务类型', exact: true }).fill('听力');
+    await page.getByRole('textbox', { name: '任务类型', exact: true }).press('Enter');
     await expect(page.locator('.col-title').nth(6)).toContainText('听力');
     await button('新建列').click();
-    await page.getByLabel('事项名').fill('散步');
-    await page.getByLabel('事项名').press('Enter');
+    await page.getByRole('textbox', { name: '任务类型', exact: true }).fill('散步');
+    await page.getByRole('textbox', { name: '任务类型', exact: true }).press('Enter');
     await expect(button('散步 列设置')).toBeVisible();
     await button('插入').click();
     await page.getByRole('combobox', { name: '操作', exact: true }).selectOption('ddl');
@@ -334,7 +352,7 @@ test('project borders, inline editing, merged headings, next rows and zoom', asy
       grid.locator('[data-col="' + c + '"][data-date="' + addDays(date, i) + '"]');
     for (const [index, name] of ['阅读', '听力'].entries()) {
       await button('任务 ' + (index + 1) + ' 列设置').click();
-      await page.getByLabel('事项名').fill(name);
+      await page.getByRole('textbox', { name: '任务类型', exact: true }).fill(name);
       await page.getByLabel('科目（可选）').fill('日语');
       await button('保存列设置').click();
       await saved();
@@ -469,6 +487,216 @@ test('project borders, inline editing, merged headings, next rows and zoom', asy
     await button('转个开始').click();
     await expect(page.locator('.today-list')).toContainText('读新闻');
     expect(errors).toEqual([]);
+  } finally {
+    await page.close();
+    await db.user.delete({ where: { id: user.id } });
+    await db.$disconnect();
+  }
+});
+
+test('subject sorting, frame management, opt-in reviews and batch details', async ({
+  page,
+}, info) => {
+  const db = makeTestDb(),
+    user = await seedUser(db, 'subjects_' + Date.now());
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const head = page.locator('.col-title');
+  const saved = () => expect(page.getByText('已保存', { exact: true })).toBeVisible();
+  const first = () => page.locator('.now .sheet-cell').first();
+  try {
+    await page.goto('/');
+    await page.getByLabel('用户名', { exact: true }).fill(user.username);
+    await page.getByLabel('密码', { exact: true }).fill(fixturePassword);
+    await button('进入个人年表').click();
+    await button('任务 1 列设置').click();
+    await page.getByRole('textbox', { name: '任务类型', exact: true }).fill('王道课程');
+    await page.getByLabel('科目（可选）').fill('408');
+    await button('保存列设置').click();
+    await saved();
+    await button('新建列').click();
+    await button('408').click();
+    await page.getByRole('textbox', { name: '任务类型', exact: true }).fill('真题');
+    await button('创建列').click();
+    await expect(head.nth(1)).toContainText('真题');
+    const date = (await first().getAttribute('data-date'))!;
+    const cell = (n: number) =>
+      page.locator('[data-col="0"][data-date="' + addDays(date, n) + '"]');
+    for (const [i, title] of ['第一章', '第二章'].entries()) {
+      await cell(i).dblclick();
+      const input = page.getByLabel('编辑单元格');
+      await input.fill(title);
+      await input.press('Enter');
+      await saved();
+    }
+    await cell(0).click();
+    await cell(1).click({ modifiers: ['Shift'] });
+    await cell(0).locator('.cell-details').click();
+    await expect(page.locator('.plan-panel')).toContainText('已选 2 项');
+    await expect(page.locator('.entry-info')).toHaveCount(0);
+    await button('将选区框成项目').click();
+    await page.getByLabel('项目名称').fill('网络');
+    await button('创建项目框').click();
+    await expect(cell(0)).toContainText('网络');
+    await button('项目框设置').click();
+    await expect(page.locator('.plan-panel')).toContainText('408-王道课程-网络');
+    await page.screenshot({ path: '/tmp/tt-frame-' + info.project.name + '.png', scale: 'css' });
+    await page.getByLabel('项目名称').fill('计算机网络');
+    await button('保存项目框').click();
+    await expect(cell(0)).toContainText('计算机网络');
+    await button('周期复习').click();
+    await expect(page.locator('.reviews aside')).not.toContainText('计算机网络');
+    await expect(page.locator('.rv-tabs')).toHaveCount(0);
+    await button('个人年表').click();
+    await cell(0).locator('.frame-name').click();
+    await button('项目框设置').click();
+    await button('添加周期复习').click();
+    await button('安排 3 轮复习').click();
+    await saved();
+    await button('周期复习').click();
+    await expect(page.locator('.reviews h1')).toHaveText('408-王道课程-计算机网络');
+    await expect(page.locator('.rv-subject summary')).toHaveText('408');
+    await expect(page.locator('.rv-type > span')).toHaveText('王道课程');
+    await expect(page.locator('.rv-type button')).toContainText('计算机网络');
+    await expect(page.locator('.rv-scroll tbody tr')).toHaveCount(2);
+    await button('新建表').click();
+    await page.getByLabel('表名', { exact: true }).fill('临时作业表');
+    await button('创建表').click();
+    await expect(page.locator('.rv-tabs button')).toHaveCount(2);
+    page.once('dialog', (d) => d.accept());
+    await button('删除此表').click();
+    await expect(page.locator('.rv-tabs button')).toHaveCount(1);
+    await expect(page.locator('.rv-scroll tbody tr')).toHaveCount(2);
+    page.once('dialog', (d) => d.accept());
+    await button('移出周期复习').click();
+    await expect(page.locator('.rv-tabs')).toHaveCount(0);
+    await button('个人年表').click();
+    await expect(cell(0)).toContainText('第一章');
+    await expect(cell(0)).toContainText('计算机网络');
+    await button('今日清单').click();
+    await expect(page.locator('.checklist')).toContainText('408-王道课程-计算机网络');
+    await button('个人年表').click();
+    await button('408 · 王道课程 列设置').click();
+    await expect(page.locator('.plan-panel')).not.toContainText('关联项目');
+    page.once('dialog', (d) => d.accept());
+    await button('删除此列').click();
+    await expect(head.first()).toContainText('真题');
+    await page.getByTitle('撤销', { exact: true }).click();
+    await expect(cell(0)).toContainText('第一章');
+    if (info.project.name === 'mobile') {
+      const touch = await page.context().newCDPSession(page);
+      const from = (await head.first().locator('.drag-header').boundingBox())!;
+      const to = (await head.nth(1).boundingBox())!;
+      await touch.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: from.x + from.width / 2, y: from.y + from.height / 2 }],
+      });
+      await expect(head.first()).toHaveAttribute('data-moving', 'true');
+      await touch.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [{ x: to.x + to.width - 18, y: to.y + 12 }],
+      });
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await expect(head.first()).toContainText('真题');
+      await touch.detach();
+    } else {
+      async function dragHeader(selector: string, dest: number) {
+        const box = (await page.locator(selector).first().boundingBox())!;
+        const to = (await head.nth(dest).boundingBox())!;
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.down();
+        await expect(head.first()).toHaveAttribute('data-moving', 'true');
+        await page.mouse.move(to.x + to.width - 12, to.y + 10, { steps: 7 });
+        await page.mouse.up();
+        await saved();
+      }
+      await dragHeader('.col-title .drag-header', 1);
+      await expect(head.first()).toContainText('真题');
+      await dragHeader('.subject-band .drag-header', 2);
+      await expect(head.first()).toContainText('任务 2');
+      await expect(head.nth(1)).toContainText('真题');
+      await expect(head.nth(2)).toContainText('王道课程');
+      await page.reload();
+      await expect(page.locator('.now .sheet-cell').nth(2)).toContainText('第一章');
+    }
+    expect(errors).toEqual([]);
+  } finally {
+    await page.close();
+    await db.user.delete({ where: { id: user.id } });
+    await db.$disconnect();
+  }
+});
+
+test('a manually selected frame follows its blank days and its linked news project across columns', async ({
+  page,
+}, info) => {
+  const db = makeTestDb(),
+    user = await seedUser(db, 'news_' + Date.now());
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const saved = () => expect(page.getByText('已保存', { exact: true })).toBeVisible();
+  try {
+    await page.goto('/');
+    await page.getByLabel('用户名', { exact: true }).fill(user.username);
+    await page.getByLabel('密码', { exact: true }).fill(fixturePassword);
+    await button('进入个人年表').click();
+    const date = (await page.locator('.now .sheet-cell').first().getAttribute('data-date'))!;
+    const cell = (n: number, col = 0) =>
+      page.locator('[data-col="' + col + '"][data-date="' + addDays(date, n) + '"]');
+    await button('任务 1 列设置').click();
+    await page.getByLabel('任务类型', { exact: true }).fill('听力');
+    await page.getByLabel('科目（可选）').fill('日语');
+    await button('保存列设置').click();
+    await saved();
+    await cell(0).dblclick();
+    await page.getByLabel('编辑单元格').fill('11/30');
+    await page.getByLabel('编辑单元格').press('Enter');
+    await expect(cell(0)).toContainText('11/30');
+    await cell(0).click();
+    await cell(2).click({ modifiers: ['Shift'] });
+    await button('框成项目').click();
+    await page.getByLabel('项目名称').fill('读新闻');
+    await button('创建项目框').click();
+    await expect(cell(2)).toHaveClass(/frame-end/);
+    await button('周期复习').click();
+    await button('从年表添加').click();
+    await expect(page.getByLabel('年表项目')).toContainText('日语-听力-读新闻');
+    await button('1/3/7').click();
+    await button('安排 3 轮复习').click();
+    await expect(page.locator('.reviews h1')).toHaveText('日语-听力-读新闻');
+    await expect(page.getByLabel('条目名称')).toHaveValue('11/30');
+    await button('个人年表').click();
+    await cell(0).locator('.cell-copy').click();
+    await cell(2).click({ modifiers: ['Shift'] });
+    await expect(page.locator('.frame-picked')).toHaveCount(0);
+    const start = (await page.locator('.move-grip').boundingBox())!,
+      end = (await cell(1, 1).boundingBox())!;
+    await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2, { steps: 8 });
+    await page.mouse.up();
+    await expect(cell(1, 1)).toHaveClass(/frame-start/);
+    await expect(cell(3, 1)).toHaveClass(/frame-end/);
+    await expect(cell(1, 1)).toContainText('11/30');
+    await expect(cell(0)).not.toHaveClass(/framed/);
+    await button('周期复习').click();
+    await expect(page.locator('.reviews h1')).toHaveText('任务 2-读新闻');
+    await button('撤销').click();
+    await expect(page.locator('.reviews h1')).toHaveText('日语-听力-读新闻');
+    await button('11/30 待办').click();
+    await expect(page.getByLabel('复习 1 · 11/30 日期')).toHaveValue(addDays(date, 1));
+    await button('个人年表').click();
+    await cell(1).dblclick();
+    await page.getByLabel('编辑单元格').fill('12/1');
+    await page.getByLabel('编辑单元格').press('Enter');
+    await expect(cell(1)).toHaveText('12/1');
+    await expect(page.locator('.projection-title')).toHaveCount(0);
+    await cell(0).locator('.frame-name').click();
+    await button('项目框设置').click();
+    await button('查看周期复习').click();
+    await page.getByLabel('查看日期').fill(addDays(date, 1));
+    await expect(page.locator('.rv-day')).toContainText('新学12/1');
+    await expect(page.locator('.rv-day')).toContainText('复习11/30');
   } finally {
     await page.close();
     await db.user.delete({ where: { id: user.id } });

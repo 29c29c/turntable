@@ -14,6 +14,7 @@ import {
   changeDate,
   newEntry,
   projectOf,
+  projectTitle,
   columnLabel,
   isArchived,
   isWork,
@@ -26,12 +27,16 @@ import {
 import { colors, type Today } from '../api';
 import type { Save } from './Tools';
 import { mark, Palette } from './Marks';
+import { removeReviews } from './changes';
+import { reshape } from '../../server/blocks';
+import { ProjectFields, ReviewTree } from './ReviewProjects';
 import './reviews.css';
 
 type Rounds = NonNullable<Entry['rounds']>;
 type Actions = { save: Save; notify: (s: string) => void };
 type PageProps = Actions & {
   targetTable: string;
+  targetDate?: string;
   selectTable: (id: string) => void;
   openReview: (id: string) => void;
   book: Book;
@@ -76,6 +81,7 @@ function Choices({ layout, choose }: { layout: Layout; choose: (r: Rounds) => vo
 }
 export function ReviewPanel({
   layout,
+  book,
   selected,
   save,
   notify,
@@ -83,6 +89,7 @@ export function ReviewPanel({
   frameId,
 }: Actions & {
   frameId?: string;
+  book: Book;
   selectTable: (id: string) => void;
   layout: Layout;
   selected: Entry[];
@@ -94,11 +101,18 @@ export function ReviewPanel({
       layout.columns.some((c) => c.id === e.column && c.type === 'task'),
   );
   const frame = layout.blocks.find((b) => b.id === frameId);
-  const project = frame
-    ? layout.projects.find((p) => p.id === frame.project)
-    : usable.length
-      ? projectOf(layout, usable[0])
-      : undefined;
+  const [newId] = useState(() => crypto.randomUUID());
+  const [leaf, setLeaf] = useState(usable[0]?.title.slice(0, 100) ?? '');
+  const unframed =
+    !frame && usable.length > 0 && usable.every((e) => !e.block && !e.project && !e.rounds);
+  const firstColumn = layout.columns.find((c) => c.id === usable[0]?.column);
+  const project = unframed
+    ? { id: newId, title: leaf, color: '#537fc3', wheel: true, category: '学习' }
+    : frame
+      ? layout.projects.find((p) => p.id === frame.project)
+      : usable.length
+        ? projectOf(layout, usable[0])
+        : undefined;
   const available = layout.tables.filter(
     (t) => t.kind === 'linked' && t.rounds && t.project === project?.id,
   );
@@ -110,7 +124,9 @@ export function ReviewPanel({
   const table = available.find((t) => t.id === tableId);
   const rounds = table?.rounds ?? parseRounds(days, labels);
   if (!project) return <p>请在任务列选中需要回顾的学习内容。</p>;
-  if (usable.some((e) => projectOf(layout, e).id !== project.id))
+  if (unframed && usable.some((e) => e.column !== usable[0].column))
+    return <p>请先把跨列选区框成项目，再安排复习。</p>;
+  if (!unframed && usable.some((e) => projectOf(layout, e).id !== project.id))
     return <p>请一次选择同一项目的任务。</p>;
   const fresh = usable.filter((e) => !e.rounds);
   if (!fresh.length && (!frame || frame.table))
@@ -128,16 +144,40 @@ export function ReviewPanel({
       return notify('此名称已使用，请选择已有表或更换表名');
     if (!table && name.trim() && layout.templates.some((t) => t.title === name.trim()))
       return notify('模板名称重复');
+    let base = layout,
+      targets = fresh;
+    if (unframed) {
+      const dates = usable.map((e) => e.date).sort();
+      const block = {
+        id: crypto.randomUUID(),
+        start: dates[0],
+        end: dates.at(-1)!,
+        columns: [usable[0].column],
+        project: newId,
+      };
+      try {
+        const patch = reshape(
+          { ...book, layout: { ...layout, projects: [...layout.projects, project!] } },
+          block,
+        );
+        if (patch.put.length !== fresh.length)
+          return notify('区间内还有其他任务，请先框成项目，再选择要复习的任务');
+        base = patch.layout!;
+        targets = patch.put;
+      } catch (err) {
+        return notify((err as Error).message);
+      }
+    }
     selectTable(next.id);
     save({
-      put: fresh.map((e) => ({ ...e, table: next.id, rounds, project: next.project })),
+      put: targets.map((e) => ({ ...e, table: next.id, rounds, project: next.project })),
       remove: [],
       layout:
         table && !frameId
           ? undefined
           : {
-              ...layout,
-              blocks: layout.blocks.map((b) => (b.id === frameId ? { ...b, table: next.id } : b)),
+              ...base,
+              blocks: base.blocks.map((b) => (b.id === frameId ? { ...b, table: next.id } : b)),
               tables: table ? layout.tables : [...layout.tables, next],
               templates:
                 !table && name.trim()
@@ -149,9 +189,18 @@ export function ReviewPanel({
   return (
     <>
       <div className="summary-line">
-        {project.title} · {fresh.length} 项
-        {fresh.length < usable.length ? '（已排任务自动略过）' : ''}
+        {unframed
+          ? columnLabel(firstColumn!)
+          : projectTitle(layout, layout.projects.find((p) => p.id === project.id) ?? project)}{' '}
+        · {fresh.length} 项{fresh.length < usable.length ? '（已排任务自动略过）' : ''}
       </div>
+      {unframed && (
+        <label>
+          项目名称
+          <input maxLength={100} value={leaf} onChange={(e) => setLeaf(e.target.value)} />
+          <small>所选任务尚未框成项目，确认后会同时创建项目框。</small>
+        </label>
+      )}
       <label>
         目标复习表
         <select value={tableId} onChange={(e) => setId(e.target.value)}>
@@ -210,7 +259,7 @@ export function ReviewPanel({
       <small>按实际完成日生成，后续各轮只在周期复习和当日清单中展开。</small>
       <button
         className="button primary apply"
-        disabled={!rounds.length || (!table && !title.trim())}
+        disabled={!rounds.length || (unframed && !leaf.trim()) || (!table && !title.trim())}
         onClick={apply}
       >
         安排 {rounds.length} 轮复习
@@ -289,6 +338,7 @@ export function Reviews({
   today,
   navigate,
   targetTable,
+  targetDate,
   selectTable,
 }: PageProps) {
   const { layout, entries } = book;
@@ -318,7 +368,7 @@ export function Reviews({
       }
       if (!e.table && !e.rounds) continue;
       const p = projectOf(layout, e);
-      projects.set(p.id, p);
+      if (!projects.has(p.id)) projects.set(p.id, p);
       const id = e.table ?? 'legacy-' + p.id;
       if (!roots.has(id)) {
         roots.set(id, []);
@@ -332,39 +382,102 @@ export function Reviews({
   const [pid, select] = useState(tables.find((t) => t.id === targetTable)?.project ?? ''),
     tid = targetTable,
     tab = selectTable,
-    [mode, setMode] = useState<'project' | 'table' | 'templates'>();
+    [mode, setMode] = useState<'project' | 'table' | 'templates' | 'edit'>();
+  const frames = layout.blocks.filter(
+    (b) =>
+      !b.archivedOn &&
+      b.columns.some((id) => layout.columns.some((c) => c.id === id && !c.archivedOn)),
+  );
+  const [source, setSource] = useState<'annual' | 'new'>(frames.length ? 'annual' : 'new');
+  const [frameId, setFrameId] = useState('');
+  const frame = frames.find((b) => b.id === frameId) ?? frames.find((b) => !b.table) ?? frames[0];
+  const [focus, setFocus] = useState(targetDate);
+  const [highlight, setHighlight] = useState<string>();
+  function open(id: string, table: string) {
+    select(id);
+    tab(table);
+    setMode(undefined);
+  }
   const project =
-    projects.find((p) => p.id === pid) ??
-    projects.find((p) => tables.some((t) => t.project === p.id)) ??
-    projects[0];
+    projects.find(
+      (p) => p.id === pid && (mode === 'table' || tables.some((t) => t.project === p.id)),
+    ) ?? projects.find((p) => tables.some((t) => t.project === p.id));
   const tabs = tables.filter((t) => t.project === project?.id),
     current = tabs.find((t) => t.id === tid) ?? tabs[0];
   const [days, setDays] = useState('');
+  function discard(all: boolean) {
+    if (!current || !project) return;
+    const targets = all ? tabs : [current];
+    const patch = removeReviews(book, targets);
+    const name = all
+      ? '「' + project.title + '」下的 ' + tabs.length + ' 张表'
+      : '「' + current.title + '」';
+    if (
+      !confirm(
+        '从周期复习移除' +
+          name +
+          '？表内备注、独立作业和复习记录将一并删除（共 ' +
+          patch.remove.length +
+          ' 条）。年表项目框、原任务及计时历史保留。',
+      )
+    )
+      return;
+    save(patch);
+    tab('');
+    setMode(undefined);
+  }
   const view = mode ?? (!project ? 'project' : !current ? 'table' : undefined);
+  const creating = view === 'project' && source === 'new';
+  const editing = view === 'edit';
+  const day = focus || today.date;
+  const scheduled = tabs.flatMap((t) =>
+    (roots.get(t.id) ?? []).flatMap((root) =>
+      [root, ...(children.get(root.id) ?? [])]
+        .filter((e) => e.date === day)
+        .map((e) => ({ t, e, root })),
+    ),
+  );
+  useEffect(() => {
+    const table = document.querySelector('.reviews .rv-scroll');
+    if (!table) return;
+    const due = highlight
+      ? document.getElementById('review-' + highlight)
+      : table.querySelector('td.due');
+    if (!due || !table.contains(due)) return;
+    const rect = due.getBoundingClientRect();
+    const view = table.getBoundingClientRect();
+    table.scrollTop += rect.top - view.top - 55;
+    if (rect.right > view.right) table.scrollLeft += rect.right - view.right;
+    if (rect.left < view.left) table.scrollLeft = 0;
+  }, [current?.id, day, highlight, view]);
+  const ordered = scheduled.sort((a, b) => Number(!!a.e.source) - Number(!!b.e.source));
+
   return (
     <div className="reviews">
       <aside>
         <div className="rv-actions">
-          <strong>项目</strong>
-          <button title="新建项目" onClick={() => setMode('project')}>
-            <Plus />
-          </button>
-        </div>
-        {projects.map((p) => (
           <button
-            key={p.id}
-            aria-pressed={p === project && view !== 'templates'}
+            className="rv-create"
             onClick={() => {
-              select(p.id);
-              tab(tables.find((t) => t.project === p.id)?.id ?? '');
-              setMode(undefined);
+              setMode('project');
+              setDays('');
+              setSource(frames.length ? 'annual' : 'new');
+              setFrameId('');
             }}
           >
-            <i style={{ background: p.color }} />
-            {p.title}
-            <small>{tables.filter((t) => t.project === p.id).length}</small>
+            <Plus size={17} /> 添加项目
           </button>
-        ))}
+        </div>
+        <ReviewTree
+          layout={layout}
+          projects={projects}
+          tables={tables}
+          selected={view === 'project' || view === 'templates' ? undefined : project?.id}
+          open={(id, t) => {
+            setFocus(undefined);
+            open(id, t);
+          }}
+        />
         <button
           className="templates"
           aria-pressed={view === 'templates'}
@@ -376,8 +489,32 @@ export function Reviews({
       </aside>
       <main>
         <header className="rv-actions">
-          <h1>{view === 'templates' ? '周期复习' : (project?.title ?? '周期复习')}</h1>
-          {project && (
+          <h1>
+            {view === 'project'
+              ? '添加复习项目'
+              : view === 'templates' || !project
+                ? '周期复习'
+                : projectTitle(layout, project)}
+          </h1>
+          {current &&
+            project &&
+            !view &&
+            layout.projects.includes(project) &&
+            !layout.blocks.some((b) => b.project === project.id) && (
+              <button onClick={() => setMode('edit')}>编辑项目</button>
+            )}
+          {current && !view && (
+            <>
+              <button className="danger" onClick={() => discard(false)}>
+                <Trash2 size={15} />
+                删除此表
+              </button>
+              <button className="danger" onClick={() => discard(true)}>
+                移出周期复习
+              </button>
+            </>
+          )}
+          {project && view !== 'project' && !editing && (
             <button
               className="rv-add"
               onClick={() => {
@@ -390,7 +527,7 @@ export function Reviews({
             </button>
           )}
         </header>
-        {tabs.length > 0 && (
+        {tabs.length > 0 && view !== 'project' && !editing && (
           <div className="rv-tabs">
             {tabs.map((t) => (
               <button
@@ -409,111 +546,237 @@ export function Reviews({
         )}
         {view === 'templates' ? (
           <TemplateEditor {...{ layout, save, notify }} />
-        ) : view === 'project' ? (
-          <section key="create-project" className="review-editor">
-            <h2>新建项目</h2>
-            <p>在这里建立作业表，或在年表选中任务，点击「安排复习」生成回顾表。</p>
-            <form
-              className="rv-actions"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const title = String(new FormData(e.currentTarget).get('name')).trim();
-                if (!title) return;
-                const id = crypto.randomUUID();
-                save({
-                  layout: {
-                    ...layout,
-                    projects: [
-                      ...layout.projects,
+        ) : view === 'project' || view === 'table' || editing ? (
+          <section key={view + (project?.id ?? '')} className="review-editor">
+            {view === 'project' ? (
+              <div className="rv-actions rv-switch">
+                <button aria-pressed={source === 'annual'} onClick={() => setSource('annual')}>
+                  从年表添加
+                </button>
+                <button aria-pressed={source === 'new'} onClick={() => setSource('new')}>
+                  新建复习项目
+                </button>
+              </div>
+            ) : (
+              <h2>{editing ? '编辑项目' : '新建独立表'}</h2>
+            )}
+            {view === 'project' && source === 'annual' ? (
+              <div className="rv-link">
+                {frame ? (
+                  <>
+                    <p>选择年表里的项目框。原任务留在年表，后续复习在这里展开。</p>
+                    <label>
+                      年表项目
+                      <select value={frame.id} onChange={(ev) => setFrameId(ev.target.value)}>
+                        {frames.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {projectTitle(
+                              layout,
+                              layout.projects.find((p) => p.id === b.project)!,
+                            )}{' '}
+                            · {b.start} 至 {b.end}
+                            {b.table ? '（已添加）' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {frame.table ? (
+                      <button
+                        className="button primary"
+                        onClick={() => open(frame.project, frame.table!)}
+                      >
+                        查看周期复习
+                      </button>
+                    ) : (
+                      <ReviewPanel
+                        key={frame.id}
+                        frameId={frame.id}
+                        book={book}
+                        layout={layout}
+                        selected={entries.filter((e) => e.block === frame.id)}
+                        notify={notify}
+                        selectTable={tab}
+                        save={(patch) => {
+                          save(patch);
+                          select(frame.project);
+                          setMode(undefined);
+                          setFocus(undefined);
+                        }}
+                      />
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <p>年表里还没有项目框。先在年表选中一段日期，点击「框成项目」。</p>
+                    <button className="button primary" onClick={() => navigate('planner')}>
+                      前往个人年表
+                    </button>
+                  </>
+                )}
+              </div>
+            ) : (
+              <form
+                key={view}
+                onSubmit={(ev) => {
+                  ev.preventDefault();
+                  const form = new FormData(ev.currentTarget);
+                  const value = (key: string) => String(form.get(key) ?? '').trim();
+                  const id = creating ? crypto.randomUUID() : project?.id;
+                  if (!id) return;
+                  let next = layout.projects;
+                  if (creating || editing) {
+                    const fields = {
+                      subject: value('subject'),
+                      taskType: value('taskType'),
+                      title: value('project'),
+                      typeColumn: undefined,
+                    };
+                    if (!fields.subject || !fields.taskType || !fields.title)
+                      return notify('请填写科目、任务类型和项目名称');
+                    if (editing) {
+                      save({
+                        layout: {
+                          ...layout,
+                          projects: next.map((p) => (p.id === id ? { ...p, ...fields } : p)),
+                        },
+                        put: [],
+                        remove: [],
+                      });
+                      setMode(undefined);
+                      return;
+                    }
+                    next = [
+                      ...next,
                       {
                         id,
-                        title,
+                        ...fields,
                         color: colors[projects.length % colors.length],
                         wheel: true,
                         category: '学习',
                       },
-                    ],
-                  },
-                  put: [],
-                  remove: [],
-                });
-                select(id);
-                setMode('table');
-                setDays('');
-              }}
-            >
-              <label>
-                项目名称
-                <input name="name" maxLength={100} placeholder="如 408" required />
-              </label>
-              <button className="button primary">创建项目</button>
-            </form>
-          </section>
-        ) : view === 'table' ? (
-          <section key="create-table" className="review-editor">
-            <h2>新建独立表</h2>
-            <p>可以先记下作业。确定日期后，年表最右侧会自动显示这一列。</p>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const title = String(new FormData(e.currentTarget).get('name')).trim();
-                if (!title || !project) return;
-                if (tabs.some((t) => t.title === title)) return notify('请使用不同的表名');
-                const t: ReviewTable = {
-                  id: crypto.randomUUID(),
-                  title,
-                  project: project.id,
-                  kind: 'standalone',
-                  note: '',
-                  rounds: days.trim() ? parseRounds(days) : undefined,
-                };
-                save({ layout: { ...layout, tables: [...layout.tables, t] }, put: [], remove: [] });
-                tab(t.id);
-                setMode(undefined);
-              }}
-            >
-              <div className="rv-actions">
-                <label>
-                  表名
-                  <input name="name" placeholder="如 课后作业" required maxLength={100} />
-                </label>
-                <label>
-                  复习间隔（选填）
-                  <input
-                    value={days}
-                    placeholder="留空仅记录单次任务"
-                    onChange={(e) => setDays(e.target.value)}
-                  />
-                </label>
-              </div>
-              <Choices layout={layout} choose={(r) => setDays(intervals(r))} />
-              <div className="rv-actions">
-                <button
-                  className="button primary"
-                  disabled={!project || (!!days.trim() && !parseRounds(days).length)}
-                >
-                  创建表
-                </button>
-                <button type="button" onClick={() => navigate('planner')}>
-                  从年表安排复习 →
-                </button>
-              </div>
-            </form>
+                    ];
+                  }
+                  const title = value('name');
+                  if (!title) return notify('请填写表名');
+                  if (!creating && tabs.some((t) => t.title === title))
+                    return notify('请使用不同的表名');
+                  const t: ReviewTable = {
+                    id: crypto.randomUUID(),
+                    title,
+                    project: id,
+                    kind: 'standalone',
+                    note: '',
+                    rounds: days.trim() ? parseRounds(days) : undefined,
+                  };
+                  save({
+                    layout: { ...layout, projects: next, tables: [...layout.tables, t] },
+                    put: [],
+                    remove: [],
+                  });
+                  setFocus(undefined);
+                  open(id, t.id);
+                }}
+              >
+                <p>
+                  定好日期后，年表会在对应任务类型右侧用虚线显示项目名。点击即可回到当天的复习安排。
+                </p>
+                {(creating || editing) && (
+                  <ProjectFields layout={layout} editing={editing ? project : undefined} />
+                )}
+                {!editing && (
+                  <>
+                    <div className="rv-actions">
+                      <label>
+                        表名
+                        <input
+                          name="name"
+                          placeholder="如 课后作业"
+                          defaultValue={creating ? '课后作业' : ''}
+                          required
+                          maxLength={100}
+                        />
+                      </label>
+                      <label>
+                        复习间隔（选填）
+                        <input
+                          value={days}
+                          placeholder="留空仅记录单次任务"
+                          onChange={(e) => setDays(e.target.value)}
+                        />
+                      </label>
+                    </div>
+                    <Choices layout={layout} choose={(r) => setDays(intervals(r))} />
+                  </>
+                )}
+                <div className="rv-actions">
+                  <button
+                    className="button primary"
+                    disabled={!editing && !!days.trim() && !parseRounds(days).length}
+                  >
+                    {creating ? '创建项目' : editing ? '保存项目' : '创建表'}
+                  </button>
+                  {current && (
+                    <button type="button" onClick={() => setMode(undefined)}>
+                      取消
+                    </button>
+                  )}
+                </div>
+              </form>
+            )}
           </section>
         ) : (
           current && (
-            <ReviewGrid
-              key={current.id}
-              {...{
-                book,
-                today,
-                save,
-                notify,
-                childrenById: children,
-                table: current,
-                rows: roots.get(current.id) ?? [],
-              }}
-            />
+            <>
+              <section className="rv-day" aria-label="当日安排">
+                <div className="rv-actions">
+                  <input
+                    type="date"
+                    aria-label="查看日期"
+                    value={day}
+                    onChange={(ev) => {
+                      setHighlight(undefined);
+                      setFocus(ev.target.value);
+                    }}
+                  />
+                  <button
+                    onClick={() => {
+                      setHighlight(undefined);
+                      setFocus(undefined);
+                    }}
+                  >
+                    今天
+                  </button>
+                  {ordered.length === 0 && <span>当天没有安排</span>}
+                  {ordered.map(({ t, e, root }) => (
+                    <button
+                      key={e.id}
+                      title={t.title}
+                      className={'rv-due ' + e.status}
+                      onClick={() => {
+                        tab(t.id);
+                        setHighlight(root.id);
+                      }}
+                    >
+                      <small>{e.source ? '复习' : t.kind === 'linked' ? '新学' : '任务'}</small>
+                      {root.title}
+                      {e.status === 'done' && <Check size={14} />}
+                    </button>
+                  ))}
+                </div>
+              </section>
+              <ReviewGrid
+                key={current.id}
+                {...{
+                  book,
+                  save,
+                  notify,
+                  childrenById: children,
+                  day,
+                  table: current,
+                  rows: roots.get(current.id) ?? [],
+                }}
+              />
+            </>
           )
         )}
       </main>
@@ -523,14 +786,15 @@ export function Reviews({
 
 function ReviewGrid({
   book,
-  today,
   save,
   table,
   rows,
   childrenById,
-}: Pick<PageProps, 'book' | 'today' | 'save'> & {
+  day,
+}: Pick<PageProps, 'book' | 'save'> & {
   table: ReviewTable;
   rows: Entry[];
+  day: string;
   childrenById: Map<string, Entry[]>;
 }) {
   const { layout } = book;
@@ -551,7 +815,7 @@ function ReviewGrid({
   function cell(e: Entry) {
     const title = { done: '已完成', todo: '待办', skip: '跳过' }[e.status];
     return (
-      <td key={e.id} className={e.status + (e.date === today.date ? ' due' : '')}>
+      <td key={e.id} className={e.status + (e.date === day ? ' due' : '')}>
         <div className="rv-cell">
           <button
             title={title + ' · 切换完成'}
@@ -585,7 +849,7 @@ function ReviewGrid({
       <div className="rv-summary">
         <span>
           {standalone
-            ? '独立任务 · 定日后映射到年表末尾'
+            ? '独立任务 · 年表仅显示已定日的项目名'
             : '年表联动 · 浅色日期为预计，完成后按实际日期安排'}
         </span>
         <strong>
@@ -647,7 +911,7 @@ function ReviewGrid({
               const children = childrenById.get(e.id) ?? [],
                 done = [e, ...children].filter((r) => r.status === 'done').length;
               return (
-                <tr key={e.id}>
+                <tr key={e.id} id={'review-' + e.id}>
                   <td>
                     <div className="rv-cell">
                       <input
@@ -665,6 +929,17 @@ function ReviewGrid({
                           if (title !== e.title) update({ ...e, title });
                         }}
                       />
+                      {!standalone && (
+                        <button
+                          title="取消此项复习"
+                          onClick={() => {
+                            if (confirm('取消此项的复习安排并移除各轮记录？年表原任务保留。'))
+                              save(removeReviews(book, [], undefined, [e]));
+                          }}
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      )}
                       {standalone && (
                         <button
                           title="删除条目"
@@ -760,7 +1035,7 @@ export function TodayList({ book, today, navigate, save, openReview }: PageProps
             }
           >
             <small>
-              {projectOf(book.layout, e).title} ·{' '}
+              {e.project && projectOf(book.layout, e).title + ' · '}
               {e.source ? '复习' : e.table === e.column ? '独立任务' : '年表'}
               {!inWheel(book.layout, e) && ' · 不参与转盘'}
             </small>

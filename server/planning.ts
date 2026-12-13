@@ -1,3 +1,5 @@
+import { projectPath, projectTitle } from './projectTitle.js';
+export { projectPath, projectTitle };
 import { z } from 'zod';
 
 const id = z.string().regex(/^[a-zA-Z0-9-]{1,64}$/);
@@ -12,6 +14,9 @@ const rounds = z
   .min(1)
   .max(30);
 const project = z.object({
+  subject: name.optional(),
+  taskType: name.optional(),
+  typeColumn: id.optional(),
   id,
   title: name,
   category: z.string().max(60),
@@ -26,7 +31,6 @@ const column = z.object({
   type: z.enum(['task', 'note', 'stage', 'review']),
   width: z.number().int().min(80).max(600),
   hidden: z.boolean(),
-  project: id.optional(),
   collapsed: z.boolean().optional(),
 });
 const table = z.object({
@@ -137,38 +141,71 @@ export function isWork(layout: Layout, e: Entry) {
   const col = layout.columns.find((c) => c.id === e.column);
   return col ? !isArchived(layout, e) && isTask(col) : !!e.source || !!e.table;
 }
-export function annualColumns(layout: Layout, entries: Entry[]): Column[] {
+// Only dated independent work gets a read-only annual projection. The actual
+// entries stay in their tables. A type shares one column across projects/tables.
+export function annualView(layout: Layout, entries: Entry[]) {
   const dated = new Set(entries.filter((e) => e.date).map((e) => e.column));
-  const mapped = layout.tables
-    .filter((t) => t.kind === 'standalone' && dated.has(t.id))
-    .map((t) => ({
-      id: t.id,
-      project: t.project,
-      type: 'review' as const,
-      title: t.title,
-      width: t.width ?? 154,
-      hidden: false,
-    }));
-  return [
-    ...layout.columns.filter(
-      (c) => !c.archivedOn && c.type !== 'review' && (c.type !== 'note' || dated.has(c.id)),
-    ),
-    ...mapped,
-  ];
+  const columns = layout.columns.filter(
+    (c) => !c.archivedOn && c.type !== 'review' && (c.type !== 'note' || dated.has(c.id)),
+  );
+  const projects = new Map(layout.projects.map((p) => [p.id, p]));
+  const byType = new Map<string, Column>();
+  const tables = new Map<string, { column: Column; project: string; title: string }>();
+  for (const t of layout.tables) {
+    if (t.kind !== 'standalone' || !dated.has(t.id)) continue;
+    const p = projects.get(t.project);
+    const path = p && projectPath(layout, p);
+    const subject = path?.subject,
+      title = path?.taskType ?? '独立复习';
+    const key = JSON.stringify([subject, title]);
+    let column = byType.get(key);
+    if (!column) {
+      column = { id: t.id, subject, title, type: 'review', width: t.width ?? 154, hidden: false };
+      byType.set(key, column);
+      let after = -1,
+        lastSubject = -1;
+      columns.forEach((c, i) => {
+        if (c.subject !== subject) return;
+        if (subject) lastSubject = i;
+        if (c.type === 'task' && c.title === title) after = i;
+      });
+      const index = after >= 0 ? after : lastSubject;
+      columns.splice(index < 0 ? columns.length : index + 1, 0, column);
+    }
+    tables.set(t.id, { column, project: t.project, title: path?.title ?? t.title });
+  }
+  type Link = { project: string; title: string; table: string };
+  const links = new Map<string, Link[]>();
+  for (const e of entries) {
+    const group = tables.get(e.column);
+    if (!group || !e.date) continue;
+    const key = e.date + ':' + group.column.id;
+    const list = links.get(key) ?? [];
+    if (!list.some((x) => x.project === group.project))
+      list.push({ project: group.project, title: group.title, table: e.column });
+    group.column.width = Math.max(group.column.width, Math.min(320, list.length * 116));
+    links.set(key, list);
+  }
+  return { columns, links };
+}
+export function annualColumns(layout: Layout, entries: Entry[]) {
+  return annualView(layout, entries).columns;
 }
 export function projectOf(layout: Layout, e: Entry): Project {
   const c = layout.columns.find(
     (c) => c.id === (e.project?.startsWith('default-') ? e.project.slice(8) : e.column),
   );
-  return (
-    layout.projects.find((p) => p.id === (e.project ?? c?.project)) ?? {
-      id: 'default-' + (c?.id ?? e.column),
-      title: c ? columnLabel(c) : e.title,
-      category: '',
-      color: '#b7d2ad',
-      wheel: true,
-    }
-  );
+  const p = layout.projects.find((p) => p.id === e.project);
+  if (p) return { ...p, title: projectTitle(layout, p) };
+  // Legacy review tables use default-<column>. Plain cells are individual tasks.
+  const legacy = e.project?.startsWith('default-') || e.rounds;
+  return {
+    id: legacy ? 'default-' + (c?.id ?? e.column) : e.id,
+    title: legacy && c ? columnLabel(c) : e.title,
+    category: '',
+    color: '#b7d2ad',
+    wheel: true,
+  };
 }
 export function inWheel(layout: Layout, e: Entry) {
   return e.wheel ?? projectOf(layout, e).wheel;

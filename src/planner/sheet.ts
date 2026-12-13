@@ -1,5 +1,5 @@
 import {
-  annualColumns,
+  annualView,
   columnLabel,
   isArchived,
   addDays,
@@ -65,7 +65,7 @@ export async function exportSheet({ entries, layout }: Book, year: number) {
   const workbook = utils.book_new(),
     index = entryIndex(entries.filter((e) => !isArchived(layout, e)));
   const { deadlines } = layout;
-  const columns = annualColumns(layout, entries);
+  const { columns, links } = annualView(layout, entries);
   const rows = [['日期', '星期', ...columns.map(columnLabel)]];
   const labels = { todo: '', done: '✓ ', skip: '− ' };
   const first = year + '-01-01';
@@ -75,9 +75,11 @@ export async function exportSheet({ entries, layout }: Book, year: number) {
       date,
       '日一二三四五六'[new Date(date).getUTCDay()],
       ...columns.map((c) =>
-        (index.get(date + ':' + c.id) ?? [])
-          .map((e) => labels[e.status] + e.title + (e.end ? ' 至 ' + e.end : ''))
-          .join('\n'),
+        c.type === 'review'
+          ? (links.get(date + ':' + c.id) ?? []).map((link) => link.title).join('\n')
+          : (index.get(date + ':' + c.id) ?? [])
+              .map((e) => labels[e.status] + e.title + (e.end ? ' 至 ' + e.end : ''))
+              .join('\n'),
       ),
     ]);
     for (const d of deadlines.filter((d) => d.date === date)) rows.push([date, 'DDL', d.title]);

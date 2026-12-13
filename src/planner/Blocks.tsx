@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ArrowRight, ArchiveRestore } from 'lucide-react';
 import {
   addDays,
+  projectTitle,
   newEntry,
   type Book,
   type Column,
@@ -12,24 +13,22 @@ import {
 } from '../../server/planning';
 import { reshape, validateBlocks, contains } from '../../server/blocks';
 import { parseTable } from './sheet';
-import { ProjectSelect } from './Tools';
+import { removeReviews } from './changes';
 import type { Save } from './Tools';
 
 const colors = ['#537fc3', '#9972bb', '#c37b41', '#348b83', '#c36588', '#637e42'];
 type Props = { book: Book; save: Save; notify: (s: string) => void };
 type Range = Pick<ProjectBlock, 'columns' | 'start' | 'end'>;
-function build(book: Book, range: Range, existing: string, title: string, color: string) {
+function build(book: Book, range: Range, title: string, color: string, wheel = true) {
   const project: Project = {
-    id: existing || crypto.randomUUID(),
+    id: crypto.randomUUID(),
     title: title.trim(),
     category: '学习',
     color,
-    wheel: true,
+    wheel,
   };
   const block: ProjectBlock = { ...range, id: crypto.randomUUID(), project: project.id };
-  const layout = existing
-    ? book.layout
-    : { ...book.layout, projects: [...book.layout.projects, project] };
+  const layout = { ...book.layout, projects: [...book.layout.projects, project] };
   const patch = reshape({ ...book, layout }, block);
   return { block, patch };
 }
@@ -40,73 +39,155 @@ export function BlockForm({
   save,
   notify,
   choose,
-}: { range: Range; choose: (b: ProjectBlock) => void } & Props) {
+  editing,
+  archive,
+  review,
+  move,
+  unlink,
+}: {
+  range: Range;
+  choose: (b: ProjectBlock) => void;
+  editing?: ProjectBlock;
+  archive: (b: ProjectBlock) => void;
+  review: () => void;
+  move: () => void;
+  unlink: (b: ProjectBlock) => void;
+} & Props) {
   const { layout } = book;
-  const [name, setName] = useState('');
-  const [project, setProject] = useState<string>();
-  const [color, setColor] = useState(colors[layout.projects.length % colors.length]);
+  const project = layout.projects.find((p) => p.id === editing?.project);
+  const [name, setName] = useState(project?.title ?? '');
+  const [color, setColor] = useState(
+    project?.color ?? colors[layout.projects.length % colors.length],
+  );
+  const [wheel, setWheel] = useState(project?.wheel ?? true);
+  const [start, setStart] = useState(range.start),
+    [end, setEnd] = useState(range.end);
+  const primary = layout.columns.find((c) => c.id === range.columns[0]);
+  const items = editing ? book.entries.filter((e) => e.block === editing.id) : [];
+  const reviews = items.filter((e) => e.rounds).length;
+  const fullName = [primary?.subject, primary?.title, name.trim() || '项目名称']
+    .filter(Boolean)
+    .join('-');
   if (
     !range.columns.length ||
     range.columns.some((id) => !layout.columns.some((c) => c.id === id && c.type === 'task'))
   )
     return <p>请在普通任务列内选中一段日期。</p>;
   return (
-    <form
-      onSubmit={(ev) => {
-        ev.preventDefault();
-        try {
-          const { block, patch } = build(book, range, project ?? '', name, color);
-          save(patch);
-          choose(block);
-        } catch (e) {
-          notify((e as Error).message);
-        }
-      }}
-    >
-      <div className="summary-line">
-        {range.start} 至 {range.end} · {range.columns.length} 列
-      </div>
-      {layout.projects.length > 0 && (
-        <ProjectSelect
-          layout={layout}
-          value={project}
-          onChange={setProject}
-          placeholder="新建项目"
-        />
-      )}
-      {!project && (
-        <>
+    <>
+      <form
+        onSubmit={(ev) => {
+          ev.preventDefault();
+          try {
+            if (project && editing) {
+              const projects = layout.projects.map((p) =>
+                p === project ? { ...p, title: name.trim(), color, wheel } : p,
+              );
+              const next = { ...editing, start, end };
+              save(reshape({ ...book, layout: { ...layout, projects } }, next));
+              choose(next);
+            } else {
+              const { block, patch } = build(book, { ...range, start, end }, name, color, wheel);
+              save(patch);
+              choose(block);
+            }
+          } catch (err) {
+            notify((err as Error).message);
+          }
+        }}
+      >
+        <strong className="frame-path" style={{ borderLeftColor: color }}>
+          {fullName}
+        </strong>
+        <label>
+          项目名称
+          <input
+            autoFocus
+            value={name}
+            maxLength={100}
+            required
+            placeholder="例如 计算机网络"
+            onChange={(e) => setName(e.target.value)}
+          />
+        </label>
+        <div className="color-options">
+          {[...new Set([...colors, ...(project ? [project.color] : [])])].map((c) => (
+            <button
+              type="button"
+              key={c}
+              aria-label={'边框颜色 ' + c}
+              aria-pressed={color === c}
+              style={{ background: c, color: 'white' }}
+              onClick={() => setColor(c)}
+            >
+              {color === c ? '✓' : ''}
+            </button>
+          ))}
+        </div>
+        <div className="pair">
           <label>
-            项目名称
+            框起始日
             <input
-              autoFocus
-              value={name}
-              maxLength={100}
+              type="date"
+              value={start}
               required
-              placeholder="例如 数据结构"
-              onChange={(ev) => setName(ev.target.value)}
+              onChange={(ev) => setStart(ev.target.value)}
             />
           </label>
-          <div className="color-options">
-            {colors.map((c) => (
+          <label>
+            框结束日
+            <input
+              type="date"
+              min={start}
+              required
+              value={end}
+              onChange={(ev) => setEnd(ev.target.value)}
+            />
+          </label>
+        </div>
+        {range.columns.length > 1 && (
+          <small>
+            跨 {range.columns.length} 列，按首列「{primary?.title}」命名。
+          </small>
+        )}
+        <label className="inline">
+          <input type="checkbox" checked={wheel} onChange={(e) => setWheel(e.target.checked)} />
+          自动加入转盘
+        </label>
+        <small>
+          {editing
+            ? '调整范围只改变任务归属。需要移动任务时，请使用调整排期。'
+            : '框内任务自动归入项目，复习需另行安排。'}
+        </small>
+        <button className="button primary" disabled={!name.trim()}>
+          {editing ? '保存项目框' : '创建项目框'}
+        </button>
+      </form>
+      {editing && (
+        <>
+          <div className="summary-line">
+            {items.length} 项 · 完成 {items.filter((e) => e.status === 'done').length} 项 ·{' '}
+            {reviews ? reviews + ' 项已排复习' : editing.table ? '已设置整框复习' : '未安排复习'}
+          </div>
+          <div className="tool-wrap">
+            <button onClick={move}>整框调整排期</button>
+            <button onClick={review}>{editing.table ? '查看周期复习' : '添加周期复习'}</button>
+            {(!!reviews || editing.table) && (
               <button
-                type="button"
-                key={c}
-                aria-label={'边框颜色 ' + c}
-                style={{ background: c, color: 'white' }}
-                onClick={() => setColor(c)}
+                onClick={() => {
+                  if (confirm('取消此框的复习安排并移除各轮复习记录？原任务、计时和其他项目保留。'))
+                    save(removeReviews(book, [], editing));
+                }}
               >
-                {color === c ? '✓' : ''}
+                取消整框复习
               </button>
-            ))}
+            )}
+            <button onClick={() => archive(editing)}>归档项目框</button>
+            <button onClick={() => unlink(editing)}>解除项目框</button>
           </div>
         </>
       )}
-      <small>可先框空格，再输入、粘贴或向下填充。框内任务自动归入同一项目。</small>
-      <button className="button primary" disabled={!project && !name.trim()}>
-        创建项目框
-      </button>
-    </form>
+    </>
   );
 }
 
@@ -230,7 +311,6 @@ export function DraftPanel({
   const [after, setAfter] = useState(row.after);
   const [name, setName] = useState(draft?.title ?? '');
   const [text, setText] = useState(draft?.items.join('\n') ?? '');
-  const [project, setProject] = useState<string>();
   const [start, setStart] = useState(() => {
     let last = row.after;
     for (const e of entries)
@@ -295,7 +375,6 @@ export function DraftPanel({
       const { block, patch } = build(
         book,
         { start, end, columns: [column] },
-        project ?? '',
         name,
         colors[layout.projects.length % colors.length],
       );
@@ -341,14 +420,6 @@ export function DraftPanel({
         暂存计划
       </button>
       <hr />
-      {layout.projects.length > 0 && (
-        <ProjectSelect
-          layout={layout}
-          value={project}
-          onChange={setProject}
-          placeholder="按上面的名称新建项目"
-        />
-      )}
       <label>
         开始日期
         <input type="date" value={start} onChange={(e) => setStart(e.target.value)} />
@@ -356,11 +427,7 @@ export function DraftPanel({
       <small>
         {items.length ? items.length + ' 项 · 至 ' + end : '仅创建空项目框，之后可拖动边角扩展。'}
       </small>
-      <button
-        className="button primary"
-        disabled={!start || (!project && !name.trim())}
-        onClick={place}
-      >
+      <button className="button primary" disabled={!start || !name.trim()} onClick={place}>
         排入年表
       </button>
       <button
@@ -382,7 +449,13 @@ export function ArchivedBlocks({ book, save, notify }: Props) {
         .map((b) => (
           <section key={b.id} className="archive-row">
             <details>
-              <summary>项目框 · {layout.projects.find((p) => p.id === b.project)?.title}</summary>
+              <summary>
+                项目框 ·{' '}
+                {projectTitle(
+                  layout,
+                  layout.projects.find((p) => p.id === b.project)!,
+                )}
+              </summary>
               <small>
                 {b.start} 至 {b.end}
               </small>

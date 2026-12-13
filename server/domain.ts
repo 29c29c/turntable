@@ -1,5 +1,13 @@
 import { readLayout, entriesFor, groupOf, finishPlan, syncDay } from './planner.js';
-import { byOrder, projectOf, isWork, isArchived, type Entry, type Layout } from './planning.js';
+import {
+  byOrder,
+  projectTitle,
+  projectOf,
+  isWork,
+  isArchived,
+  type Entry,
+  type Layout,
+} from './planning.js';
 import { randomInt } from 'node:crypto';
 import { type PrismaClient, Prisma, type User } from '@prisma/client';
 import { dayKey, nextDayStart, previousDay } from './day.js';
@@ -481,6 +489,7 @@ export class Domain {
       };
       const { layout } = await readLayout(tx, userId);
       const progress: Progress[] = [];
+      const projectNames = new Map(layout.projects.map((p) => [p.id, projectTitle(layout, p)]));
       let studySeconds = 0,
         reviewSeconds = 0;
       const distribution = new Map<
@@ -550,7 +559,11 @@ export class Domain {
               completedAt: item.completedAt,
             });
         }
-        progress.push(...rowsById.values());
+        // Status and time stay frozen at settlement. Resolve the display name
+        // from the same current directory used for the timer distribution.
+        for (const row of rowsById.values()) {
+          progress.push({ ...row, project: projectNames.get(row.projectKey) ?? row.project });
+        }
       }
       const goalDays = filtered.filter((r) => r.hasGoal && r.date <= dayKey(now));
       return {
