@@ -27,6 +27,9 @@ import {
   Clock3,
   CircleOff,
   PencilLine,
+  StickyNote,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import {
   addDays,
@@ -69,6 +72,7 @@ import { FillPanel, SchedulePanel, Structure } from './Tools';
 import { Reviews, TodayList, ReviewPanel } from './Reviews';
 import { ArchivePanel, SubjectWheelField, ColumnForm, revealColumn, taskColumn } from './Columns';
 import { mark, Palette } from './Marks';
+import { Stickies, pastedSticky, stickyPatch } from './Stickies';
 type Props = {
   userId: string;
   today: Today;
@@ -202,6 +206,7 @@ function Grid({
     return allEntries.filter((e) => !e.source && physical.has(e.column));
   }, [layout, allEntries]);
   const [frameId, setFrameId] = useState<string>();
+  const [notes, setNotes] = useState<'show' | 'hide' | 'draw'>('show');
   const [draft, setDraft] = useState<{ rowId: string; item?: Draft }>();
   const draftRow = layout.upcoming.find((r) => r.id === draft?.rowId);
   const [zoom, setZoom] = useState(() =>
@@ -399,6 +404,12 @@ function Grid({
     setBacklog(false);
     setSingle(undefined);
     if (p === 'backlog') setPicked([]);
+  }
+  function drawNote() {
+    if (!cols.length) filterToday(false);
+    setPanel(undefined);
+    setNotes('draw');
+    grid.current?.focus({ preventScroll: true });
   }
   function visible(p: Point) {
     const el = grid.current;
@@ -951,6 +962,11 @@ function Grid({
     if (e.nativeEvent.isComposing) return;
     const key = e.key;
     const command = e.metaKey || e.ctrlKey;
+    if (notes === 'draw') {
+      if (key === 'Escape') setNotes('show');
+      e.preventDefault();
+      return;
+    }
     if (key === 'Escape') {
       e.preventDefault();
       editorClosed.current = true;
@@ -1257,6 +1273,19 @@ function Grid({
               {p === 'insert' && <ChevronDown />}
             </button>
           ))}
+          <button title="新建便签" aria-pressed={notes === 'draw'} onClick={drawNote}>
+            <StickyNote /> 便签
+          </button>
+          {!!layout.stickies.length && (
+            <button
+              title={notes === 'hide' ? '显示全部便签' : '隐藏全部便签'}
+              aria-label={notes === 'hide' ? '显示全部便签' : '隐藏全部便签'}
+              className="sticky-toggle"
+              onClick={() => setNotes(notes === 'show' ? 'hide' : 'show')}
+            >
+              {notes === 'hide' ? <EyeOff /> : <Eye />}
+            </button>
+          )}
           <button
             aria-label="已归档"
             aria-pressed={panel === 'archive'}
@@ -1305,6 +1334,11 @@ function Grid({
         </button>
       )}
       <div className="plan-body">
+        {notes === 'draw' && (
+          <button className="sticky-hint" onClick={() => setNotes('show')}>
+            单击或拖动画出便签　取消 <X />
+          </button>
+        )}
         {hideEmpty && !cols.length && !panel && (
           <div className="no-today-columns" style={{ left: (frozen * zoom) / 100 }}>
             <span>今天没有可显示的安排</span>
@@ -1347,6 +1381,16 @@ function Grid({
           onPaste={(e) => {
             if (edit) return;
             e.preventDefault();
+            const note = pastedSticky(e.clipboardData);
+            if (note) {
+              if (cols[b.col]) {
+                setNotes('show');
+                void save(
+                  stickyPatch({ ...note, date: b.date, column: cols[b.col].id, x: 8, y: 8 }),
+                );
+              }
+              return;
+            }
             paste(e.clipboardData.getData('text/plain'));
           }}
         >
@@ -1937,6 +1981,21 @@ function Grid({
                   </div>
                 );
               })}
+            {notes !== 'hide' && !!cols.length && (
+              <Stickies
+                layout={layout}
+                cols={cols}
+                rows={rows}
+                frozen={frozen}
+                rowHeight={height}
+                header={height + band}
+                zoom={zoom / 100}
+                today={now}
+                drawing={notes === 'draw'}
+                done={() => setNotes('show')}
+                save={save}
+              />
+            )}
           </div>
         </div>
         {panel && (
@@ -2042,6 +2101,11 @@ function Grid({
                 key={tasks[0]?.id}
                 {...context}
               />
+            )}
+            {panel === 'insert' && (
+              <button className="button secondary" onClick={drawNote}>
+                <StickyNote /> 便签
+              </button>
             )}
             {['insert', 'columns', 'project', 'ddl', 'upcoming'].includes(panel) && (
               <Structure

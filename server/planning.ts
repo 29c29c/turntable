@@ -61,7 +61,25 @@ const upcoming = z.object({
 });
 export type ProjectBlock = z.infer<typeof block>;
 export type Upcoming = z.infer<typeof upcoming>;
+export const stickySchema = z.object({
+  id,
+  date: iso,
+  column: id,
+  x: z.number().int().min(0).max(100000),
+  y: z.number().int().min(0).max(100000),
+  width: z.number().int().min(100).max(2400),
+  height: z.number().int().min(52).max(4000),
+  text: z.string().max(10000),
+  paper: z.enum(['yellow', 'blue', 'green', 'pink', 'clear']),
+  ink: z.string().regex(/^#[\da-f]{6}$/i),
+  size: z.number().int().min(12).max(32),
+  bold: z.boolean(),
+  align: z.enum(['left', 'center', 'right']),
+  start: iso.optional(),
+});
+export type Sticky = z.infer<typeof stickySchema>;
 export const layoutSchema = z.object({
+  stickies: z.array(stickySchema).max(1000).default([]),
   subjectSettings: z
     .array(z.object({ subject: name, wheel: z.boolean() }))
     .max(2500)
@@ -111,6 +129,7 @@ export type Entry = z.infer<typeof entrySchema>;
 export type Patch = z.infer<typeof patchSchema>;
 export type Book = { revision: number; layout: Layout; entries: Entry[] };
 export const emptyLayout = (): Layout => ({
+  stickies: [],
   subjectSettings: [],
   columns: ['任务 1', '任务 2', '任务 3', '任务 4', '任务 5'].map((title, i) => ({
     id: 'col-' + i,

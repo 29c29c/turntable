@@ -154,6 +154,8 @@ export async function finishPlan(tx: Tx, userId: string, id: string, date: strin
   await store(tx, userId, { put: [e, ...missingRounds(layout, e, children)], remove: [] }, layout);
 }
 function checkBook({ entries, layout: l }: Book) {
+  if (new Set(l.stickies.map((s) => s.id)).size !== l.stickies.length)
+    throw new AppError(400, '便签编号重复');
   const columns = new Map(l.columns.map((c) => [c.id, c]));
   const projects = new Set(l.projects.map((p) => p.id));
   const ids = new Set(entries.map((e) => e.id));

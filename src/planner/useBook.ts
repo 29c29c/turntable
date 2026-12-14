@@ -32,7 +32,7 @@ export function useBook(today: string, revision: number, notify: (s: string) => 
     if (book && !saving && revision > book.revision) {
       if (
         document.querySelector(
-          '.plan-panel, .sheet-cell textarea, .reviews input:focus, .reviews textarea:focus',
+          '.plan-panel, .sheet-cell textarea, .sticky-note textarea, .reviews input:focus, .reviews textarea:focus',
         )
       ) {
         setError('其他设备已修改计划，请重新加载并核对选区');
