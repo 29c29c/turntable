@@ -1123,6 +1123,18 @@
   border-bottom: 2px solid #91a88f;
   border-radius: 0 0 5px 5px;
 }
+.sheet-row:has(> .sheet-cell.chosen) .date-cell {
+  border-right-color: #327cf6;
+  box-shadow: inset -2px 0 #327cf6;
+  background-image: linear-gradient(#327cf62b, #327cf62b);
+  font-weight: 600;
+}
+.sheet-row:has(> .sheet-cell.chosen) .date-cell:not(.elapsed, [aria-current]) {
+  color: #184eaa;
+}
+.sheet-row:has(> .sheet-cell.chosen) .date-cell small {
+  color: inherit;
+}
 .sheet-head .subject-band {
   position: absolute;
   inset: 0 0 auto;

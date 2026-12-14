@@ -368,6 +368,23 @@ test('project borders, inline editing, merged headings, next rows and zoom', asy
     await expect(grid.locator('.date-cell.week-start').first()).toContainText('一');
     await expect(grid.locator('.date-cell.week-end').first()).toContainText('日');
     await expect(grid.locator('.sheet-head')).not.toContainText('周');
+    const dateCell = (offset: number) =>
+      grid
+        .locator('.sheet-row')
+        .filter({ has: page.locator('[data-date="' + addDays(date, offset) + '"]') })
+        .locator('.date-cell');
+    const blue = 'rgb(50, 124, 246)';
+    await cell(2, 1).click();
+    await expect(dateCell(2)).toHaveCSS('border-right-color', blue);
+    await expect(dateCell(0)).not.toHaveCSS('border-right-color', blue);
+    await grid.press('ArrowUp');
+    await expect(dateCell(1)).toHaveCSS('border-right-color', blue);
+    await expect(dateCell(2)).not.toHaveCSS('border-right-color', blue);
+    await cell(-1).click({ modifiers: ['Shift'] });
+    for (const offset of [-1, 0, 1])
+      await expect(dateCell(offset)).toHaveCSS('border-right-color', blue);
+    await expect(dateCell(-1)).toHaveCSS('background-color', 'rgb(221, 243, 216)');
+    await expect(dateCell(0)).toHaveCSS('background-color', 'rgb(69, 107, 57)');
     const input = page.getByLabel('编辑单元格');
     await cell(0).dblclick();
     await input.fill('新闻01');
