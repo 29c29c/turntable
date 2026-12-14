@@ -63,7 +63,7 @@ import {
   contains,
 } from '../../server/blocks';
 import { NextRow, DraftPanel, BlockForm, ArchivedBlocks, updateDraft, type Draft } from './Blocks';
-import { type Today } from '../api';
+import { type TimerTarget, type Today } from '../api';
 import { entryIndex, parseTable, quote, exportSheet, fillValue, inferStep } from './sheet';
 import { deleteColumn, pasteValues, removeReviews } from './changes';
 import { useHeaderDrag } from './useHeaderDrag';
@@ -76,6 +76,9 @@ import { Stickies, pastedSticky, stickyPatch } from './Stickies';
 type Props = {
   userId: string;
   today: Today;
+  startTimer: (target: TimerTarget) => void;
+  refreshToday: () => void;
+  timerDisabled: boolean;
 
   notify: (s: string) => void;
   view: 'planner' | 'review' | 'list';
@@ -129,7 +132,12 @@ export default memo(function Planner(props: Props) {
     setTargetTable(id);
     props.navigate('review');
   }
-  const state = useBook(props.today.date, props.today.plannerRevision, props.notify);
+  const state = useBook(
+    props.today.date,
+    props.today.plannerRevision,
+    props.notify,
+    props.refreshToday,
+  );
   if (!state.book)
     return (
       <div className="loading-inline">
@@ -146,6 +154,7 @@ export default memo(function Planner(props: Props) {
       <div className="planner">
         <Page
           {...props}
+          timerDisabled={props.timerDisabled || state.saving || !!state.error}
           targetTable={targetTable}
           selectTable={chooseTable}
           targetDate={targetDate}
@@ -2030,9 +2039,9 @@ function Grid({
                 <div className="summary-line">{subjectName}</div>
                 <SubjectWheelField layout={layout} subject={subjectName} />
                 <small>
-                  关闭后，所有同名科目下的项目、复习和关联长期任务都不参与抽取。今日清单和完成统计照常保留。
+                  关闭后，同名科目下的项目、复习和关联长期任务都不能抽取或计时。年表任务仍可在今日清单标色。
                 </small>
-                <small>重新开启后沿用各项目原有设置。已开始的计时可以继续。</small>
+                <small>正在进行的计时会停止，已计时长保留。重新开启后沿用各项目原有设置。</small>
                 <button className="button primary" disabled={saving}>
                   保存科目设置
                 </button>

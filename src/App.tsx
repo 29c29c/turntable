@@ -31,6 +31,7 @@ import {
   setCsrf,
   type Item,
   type Task,
+  type TimerTarget,
   type Today,
   type User,
 } from './api';
@@ -225,14 +226,19 @@ export default function App() {
         '',
         ['today', 'review', 'list'].includes(to) ? '#' + to : location.pathname,
       );
-      if (to === 'today') void refresh();
+      if ((to === 'today' || to === 'list') && !mutationLock.current) void refresh();
       setPage(to);
     },
     [refresh],
   );
-  function startEntry(id: string) {
+  function startEntry(target: TimerTarget | { continuePlanId: string }) {
     void mutate(async () => {
-      const data = await api<Today>('/today/' + id + '/continue', 'POST');
+      const data =
+        'continuePlanId' in target
+          ? await api<Today>('/today/' + target.continuePlanId + '/continue', 'POST')
+          : 'resumeId' in target
+            ? await api<Today>('/today/' + target.resumeId + '/resume', 'POST')
+            : await api<Today>('/today/start', 'POST', { date: todayDate, ...target });
       applyToday(data);
       setShowSelection(false);
       setNextGroup('');
@@ -486,6 +492,9 @@ export default function App() {
                 key={user.id}
                 userId={user.id}
                 today={today}
+                startTimer={startEntry}
+                refreshToday={refresh}
+                timerDisabled={busy || offline}
                 notify={notify}
                 view={page}
                 navigate={navigate}
@@ -587,7 +596,7 @@ export default function App() {
                                 完成这件事
                               </button>
                             </div>
-                            <small>完成当前任务后，才能抽取下一件。</small>
+                            <small>完成当前任务或返回转盘后，可以开始下一件。</small>
                           </div>
                         ) : (
                           <div className="wheel-caption">
@@ -613,7 +622,7 @@ export default function App() {
                                 {next && (
                                   <button
                                     className="button secondary"
-                                    onClick={() => startEntry(next.planId!)}
+                                    onClick={() => startEntry({ continuePlanId: next.planId! })}
                                   >
                                     继续下一份 · {next.title}
                                   </button>

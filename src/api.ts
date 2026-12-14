@@ -30,6 +30,7 @@ export interface Item {
   elapsedSeconds: number;
   runningDeadline: string | null;
 }
+export type TimerTarget = { planId: string } | { taskId: string } | { resumeId: string };
 export interface Today {
   blockedTaskIds: string[];
   plannerRevision: number;

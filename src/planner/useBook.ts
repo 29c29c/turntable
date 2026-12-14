@@ -2,7 +2,12 @@ import { useEffect, useState, useRef, useCallback } from 'react';
 import { applyPatch, byOrder, inverse, type Book, type Patch } from '../../server/planning';
 import { api, ApiError } from '../api';
 
-export function useBook(today: string, revision: number, notify: (s: string) => void) {
+export function useBook(
+  today: string,
+  revision: number,
+  notify: (s: string) => void,
+  refreshToday: () => void,
+) {
   const [book, setBook] = useState<Book>();
   const current = useRef<Book | undefined>(undefined);
   const [saving, setSaving] = useState(false);
@@ -59,10 +64,14 @@ export function useBook(today: string, revision: number, notify: (s: string) => 
                 ? change(before)
                 : change;
             if (!patch) return;
-            const result = await api<{ patch: Patch; revision: number }>('/planner', 'PATCH', {
-              revision: before.revision,
-              patch,
-            });
+            const result = await api<{ patch: Patch; revision: number; timerStopped: boolean }>(
+              '/planner',
+              'PATCH',
+              {
+                revision: before.revision,
+                patch,
+              },
+            );
             if (direction) h[direction].pop();
             else h.redo = [];
             const stack = h[direction === 'undo' ? 'redo' : 'undo'];
@@ -71,6 +80,10 @@ export function useBook(today: string, revision: number, notify: (s: string) => 
             current.current = applyPatch(before, result.patch);
             setBook(current.current);
             setError('');
+            if (result.timerStopped) {
+              notify('任务已退出转盘，计时已停止，已计时长保留');
+              refreshToday();
+            }
           } catch (err) {
             notify((err as Error).message);
             if (err instanceof ApiError && err.status === 409 && err.message.includes('其他设备')) {
@@ -88,7 +101,7 @@ export function useBook(today: string, revision: number, notify: (s: string) => 
         });
       return queue.current;
     },
-    [notify],
+    [notify, refreshToday],
   );
   return {
     book,

@@ -938,6 +938,98 @@ function framedLayout(date: string, end = date) {
   return layout;
 }
 
+test('checklist starts the exact eligible item once and uses the wheel timer and completion flow', async () => {
+  const date = dayKey(now);
+  const layout = framedLayout(date);
+  const first = newEntry('第一份', date, 'col-0');
+  const second = { ...newEntry('第二份', date, 'col-0'), rounds: [{ days: 3, label: '回顾' }] };
+  const excluded = [
+    { ...newEntry('不计时', date, 'col-0'), wheel: false },
+    { ...newEntry('跳过', date, 'col-0'), status: 'skip' },
+    { ...newEntry('完成', date, 'col-0'), status: 'done' },
+    newEntry('草稿', date, 'col-1'),
+    newEntry('明天', addDays(date, 1), 'col-0'),
+  ];
+  const saved = await call(user, 'PATCH', '/planner', {
+    revision: 0,
+    patch: { layout, put: [first, second, ...excluded], remove: [] },
+  });
+  assert.equal(saved.statusCode, 200, saved.body);
+  const start = (planId: string, when = date, account = user) =>
+    call(account, 'POST', '/today/start', { date: when, planId });
+  for (const e of excluded) assert.equal((await start(e.id)).statusCode, 409);
+  assert.equal((await start(second.id, date, admin)).statusCode, 409);
+  assert.equal((await start(second.id, previousDay(date))).statusCode, 409);
+  assert.equal((await call(user, 'POST', '/today/' + second.id + '/continue')).statusCode, 409);
+  const results = await Promise.all([start(second.id), start(second.id)]);
+  for (const r of results) assert.equal(r.statusCode, 200, r.body);
+  const current = results[0].json().items.find((i: { status: string }) => i.status === 'RUNNING');
+  assert.equal(current.planId, second.id);
+  assert.equal(await db.segment.count({ where: { itemId: current.id } }), 1);
+  assert.equal((await draw()).statusCode, 409);
+  assert.equal((await start(first.id)).statusCode, 409);
+  now = new Date(now.getTime() + 73000);
+  await call(user, 'POST', '/today/' + current.id + '/pause');
+  assert.equal((await start(first.id)).statusCode, 409);
+  now = new Date(now.getTime() + 60000);
+  await call(user, 'POST', '/today/' + current.id + '/resume');
+  now = new Date(now.getTime() + 2000);
+  await call(user, 'POST', '/today/' + current.id + '/complete');
+  assert.equal((await start(second.id)).statusCode, 409);
+  const book: Book = (await call(user, 'GET', '/planner')).json();
+  assert.equal(book.entries.find((e) => e.id === second.id)?.status, 'done');
+  assert.equal(book.entries.find((e) => e.source === second.id)?.date, addDays(date, 3));
+  assert.equal((await call(user, 'GET', '/stats?year=2026')).json().totals.seconds, 75);
+  assert.equal((await call(user, 'POST', '/today/' + first.id + '/continue')).statusCode, 200);
+});
+
+test('removed wheel items cannot start or resume and time is preserved when eligibility changes', async () => {
+  const date = dayKey(now);
+  const legacy = await task('关联长期任务');
+  let layout = framedLayout(date);
+  layout.columns[0].subject = '数学';
+  layout.links.push({ taskId: legacy.id, project: layout.projects[0].id });
+  const entry = newEntry('练习', date, 'col-0');
+  const write = async (revision: number) => {
+    const r = await call(user, 'PATCH', '/planner', {
+      revision,
+      patch: { layout, put: revision ? [] : [entry], remove: [] },
+    });
+    assert.equal(r.statusCode, 200, r.body);
+  };
+  const start = (target: { taskId: string } | { planId: string }) =>
+    call(user, 'POST', '/today/start', { date, ...target });
+  await write(0);
+  const manual = { taskId: legacy.id },
+    plan = { planId: entry.id };
+  assert.equal((await start(manual)).statusCode, 409);
+  await select(legacy.id);
+  const r = await start(manual);
+  assert.equal(r.statusCode, 200, r.body);
+  const manualId = r.json().items.find((i: { taskId: string }) => i.taskId === legacy.id).id;
+  now = new Date(now.getTime() + 44000);
+  layout = setSubjectWheel(layout, '数学', false);
+  await write(1);
+  assert.equal((await start(manual)).statusCode, 409);
+  assert.equal((await start(plan)).statusCode, 409);
+  assert.equal((await call(user, 'POST', '/today/' + manualId + '/resume')).statusCode, 409);
+  now = new Date(now.getTime() + 30000);
+  layout = setSubjectWheel(layout, '数学', true);
+  await write(2);
+  const id = (await start(plan)).json().items[0].id;
+  now = new Date(now.getTime() + 27000);
+  await call(user, 'POST', '/today/' + id + '/pause');
+  layout.projects[0].wheel = false;
+  await write(3);
+  assert.equal((await start(plan)).statusCode, 409);
+  assert.equal((await call(user, 'POST', '/today/' + id + '/resume')).statusCode, 409);
+  assert.equal((await draw()).statusCode, 409);
+  assert.equal(await db.segment.count({ where: { endedAt: null } }), 0);
+  const stats = (await call(user, 'GET', '/stats?year=2026')).json();
+  assert.equal(stats.totals.seconds, 71);
+  assert.equal(stats.totals.completed, 0);
+});
+
 test('manual marks settle exactly once at 04:00, without creating a timer', async () => {
   const layout = framedLayout(dayKey(now));
   const entry = { ...newEntry('只用颜色', dayKey(now), 'col-0'), wheel: false };

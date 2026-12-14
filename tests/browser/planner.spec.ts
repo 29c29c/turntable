@@ -208,6 +208,10 @@ test('independent homework maps by subject and type, read-only by day', async ({
     await expect(page.getByLabel('本表备注')).toHaveValue('检查第六题');
     await button('今日清单').click();
     await expect(page.locator('.checklist')).toContainText('第二章作业');
+    await button('开始计时').click();
+    await expect(page.locator('.focus-panel h2')).toHaveText('第二章作业');
+    await button('返回转盘').click();
+    await expect(page.locator('.focus-panel')).toHaveCount(0);
     await button('个人年表').click();
     const head = page.locator('.col-title');
     await expect(head.nth(1)).toHaveClass(/projection-title/);
@@ -1003,6 +1007,89 @@ test('hide empty columns uses today, preserves marks and reveals filtered search
   }
 });
 
+test('checklist starts an exact task, resumes on the wheel and only offers timers to eligible rows', async ({
+  page,
+}, info) => {
+  const db = makeTestDb();
+  const user = await seedUser(db, 'timer_' + Date.now());
+  const date = dayKey(new Date());
+  const layout = emptyLayout();
+  layout.columns[0].subject = '日语';
+  layout.columns[0].title = '听力';
+  layout.projects.push({
+    id: 'news',
+    title: '读新闻',
+    color: '#537fc3',
+    category: '学习',
+    wheel: true,
+  });
+  layout.blocks.push({ id: 'box', project: 'news', columns: ['col-0'], start: date, end: date });
+  const entries = ['第一篇', '第二篇', '仅标色'].map((title, order) => ({
+    ...newEntry(title, date, 'col-0'),
+    block: 'box',
+    project: 'news',
+    order,
+    wheel: order !== 2,
+  }));
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const row = (text: string) => page.locator('.check-row').filter({ hasText: text });
+  const start = (title: string) => row(title).getByRole('button', { name: '开始计时' });
+  try {
+    await db.planner.create({ data: { userId: user.id, layout } });
+    await db.planEntry.createMany({
+      data: entries.map((content) => ({ userId: user.id, id: content.id, date, content })),
+    });
+    await page.goto('/');
+    await page.getByLabel('用户名', { exact: true }).fill(user.username);
+    await page.getByLabel('密码', { exact: true }).fill(fixturePassword);
+    await button('进入个人年表').click();
+    await button('今日清单').click();
+    await expect(row('仅标色')).toContainText('不计时');
+    await expect(start('仅标色')).toHaveCount(0);
+    await row('仅标色').getByRole('button', { name: '绿色 · 已完成' }).click();
+    await expect(row('仅标色')).toHaveClass(/done/);
+    await page.screenshot({
+      path: '/tmp/tt-checklist-' + info.project.name + '.png',
+      scale: 'css',
+    });
+    await start('第二篇').click();
+    await expect(page).toHaveURL(/#today$/);
+    await expect(page.locator('.focus-panel h2')).toHaveText('第二篇');
+    await button('今日清单').click();
+    await expect(start('第一篇')).toBeDisabled();
+    await button('查看计时').click();
+    await button('暂停').click();
+    await expect(button('继续计时')).toBeEnabled();
+    await button('今日清单').click();
+    await expect(start('第一篇')).toBeDisabled();
+    await button('继续计时').click();
+    await expect(page.locator('.focus-panel h2')).toHaveText('第二篇');
+    await expect(button('暂停')).toBeVisible();
+    await button('完成这件事').click();
+    await expect(page.locator('.completed-list')).toContainText('第二篇');
+    await button('今日清单').click();
+    await expect(row('第二篇')).toHaveClass(/done/);
+    await expect(start('第二篇')).toHaveCount(0);
+    await expect(start('第一篇')).toBeEnabled();
+    await start('第一篇').click();
+    await expect(page.locator('.focus-panel h2')).toHaveText('第一篇');
+    await button('个人年表').click();
+    await button('日语 科目设置').click();
+    await page.getByLabel('允许本科目加入转盘').uncheck();
+    await button('保存科目设置').click();
+    await expect(page.getByText('任务已退出转盘，计时已停止，已计时长保留')).toBeVisible();
+    await expect(page.locator('.live-clock')).toHaveCount(0);
+    await button('今日清单').click();
+    await expect(row('第一篇')).toContainText('不计时');
+    await expect(start('第一篇')).toHaveCount(0);
+    await expect(row('第一篇')).toHaveClass(/todo/);
+  } finally {
+    await page.close();
+    await db.user.delete({ where: { id: user.id } });
+    await db.$disconnect();
+  }
+});
+
 test('drafts require a frame and subject wheel settings persist without hiding scheduled work', async ({
   page,
 }, info) => {
@@ -1044,6 +1131,7 @@ test('drafts require a frame and subject wheel settings persist without hiding s
     await button('今日清单').click();
     await expect(page.locator('.checklist')).toContainText('娱乐-电影-周末观影');
     await expect(page.locator('.checklist')).toContainText('不参与转盘');
+    await expect(button('开始计时')).toHaveCount(0);
     await button('转个开始').click();
     await expect(page.locator('.today-list')).not.toContainText('放映计划');
     await button('个人年表').click();

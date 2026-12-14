@@ -64,27 +64,31 @@ export async function syncDay(
   userId: string,
   day: { id: string; date: string },
   layout: Layout,
+  now: Date,
 ) {
-  // Manual library selections can also be linked to a muted project.
-  // Do not interrupt an active timer or change completed records.
   const blocked = blockedTaskIds(layout);
-  if (blocked.length)
-    await tx.dailyItem.updateMany({
-      where: { dayId: day.id, taskId: { in: blocked }, status: 'PENDING', selected: true },
-      data: { selected: false },
-    });
   const entries = await entriesFor(tx, userId, day.date);
-  const pending = entries.filter((e) => e.status === 'todo' && isWork(layout, e));
-  const existing = await tx.dailyItem.findMany({ where: { dayId: day.id, planId: { not: null } } });
+  const pending = entries.filter((e) => e.status === 'todo' && inWheel(layout, e));
+  const existing = await tx.dailyItem.findMany({
+    where: { dayId: day.id, OR: [{ planId: { not: null } }, { taskId: { in: blocked } }] },
+  });
   const byId = new Map(existing.map((i) => [i.planId, i]));
   const enabled = new Set(pending.map((e) => e.id));
   const gone = existing.filter(
-    (i) => i.selected && i.status === 'PENDING' && !enabled.has(i.planId!),
+    (i) => i.selected && i.status !== 'COMPLETED' && (!i.planId || !enabled.has(i.planId)),
   );
+  // Losing wheel eligibility releases the timer without completing the work
+  // or dropping any time already recorded.
+  const running = gone.filter((i) => i.status === 'RUNNING');
+  if (running.length)
+    await tx.segment.updateMany({
+      where: { itemId: { in: running.map((i) => i.id) }, endedAt: null },
+      data: { endedAt: now },
+    });
   if (gone.length)
     await tx.dailyItem.updateMany({
       where: { id: { in: gone.map((i) => i.id) } },
-      data: { selected: false },
+      data: { selected: false, status: 'PENDING' },
     });
   const additions: Prisma.DailyItemCreateManyInput[] = [];
   for (const e of pending) {
@@ -96,10 +100,10 @@ export async function syncDay(
       title: e.title,
       color: p.color,
       note: e.note ?? '',
-      selected: inWheel(layout, e),
+      selected: true,
     };
     if (!old) {
-      if (data.selected) additions.push({ ...data, dayId: day.id, planId: e.id });
+      additions.push({ ...data, dayId: day.id, planId: e.id });
     } else if (
       old.status === 'PENDING' &&
       Object.entries(data).some(([key, value]) => old[key as keyof typeof old] !== value)
@@ -108,7 +112,10 @@ export async function syncDay(
     }
   }
   if (additions.length) await tx.dailyItem.createMany({ data: additions });
-  return blocked;
+  return {
+    blocked,
+    timerStopped: gone.some((i) => i.status === 'RUNNING' || i.status === 'PAUSED'),
+  };
 }
 async function store(tx: Tx, userId: string, patch: Patch, layout: Layout) {
   const ids = [...patch.remove, ...patch.put.map((e) => e.id)];
@@ -273,13 +280,12 @@ export function plannerRoutes(app: FastifyInstance, domain: Domain) {
           throw new AppError(400, '请检查关联的原任务');
       }
       const date = dayKey(now);
-      await domain.ensureDay(tx, user, now);
+      const day = await domain.ensureDay(tx, user, now);
       const changed = [...patch.remove, ...patch.put.map((e) => e.id)];
       if (new Set(changed).size !== changed.length) throw new AppError(400, '操作包含重复任务');
       const active = await tx.dailyItem.findFirst({
         where: {
           day: { userId, date },
-          planId: { not: null },
           status: { in: ['RUNNING', 'PAUSED'] },
         },
       });
@@ -352,7 +358,9 @@ export function plannerRoutes(app: FastifyInstance, domain: Domain) {
         throw new AppError(409, '请先完成当前计时或返回转盘');
       checkBook(applyPatch(before, patch));
       const next = await store(tx, userId, patch, l);
-      return { revision: next, patch };
+      const timerStopped =
+        active && patch.layout ? (await syncDay(tx, userId, day, l, now)).timerStopped : false;
+      return { revision: next, patch, timerStopped };
     });
   });
 }

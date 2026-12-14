@@ -245,9 +245,21 @@ export async function buildApp(
   });
 
   plannerRoutes(app, domain);
+  app.post('/api/today/start', async (req) => {
+    const uid = req.currentUser!.id;
+    const date = z.string().date();
+    const target = z
+      .union([
+        z.object({ date, planId: z.string().uuid() }).strict(),
+        z.object({ date, taskId: z.string().uuid() }).strict(),
+      ])
+      .parse(req.body);
+    await domain.startSelected(uid, target);
+    return domain.today(uid);
+  });
   app.post('/api/today/:id/continue', async (req) => {
     const uid = req.currentUser!.id;
-    await domain.continueGroup(uid, paramId(req));
+    await domain.startSelected(uid, { continuePlanId: paramId(req) });
     return domain.today(uid);
   });
   app.get('/api/tasks', async (req) =>

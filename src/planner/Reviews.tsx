@@ -6,6 +6,8 @@ import {
   CircleDashed,
   Layers,
   Minus,
+  Play,
+  Clock3,
   Plus,
   Trash2,
 } from 'lucide-react';
@@ -24,7 +26,7 @@ import {
   type Entry,
   type ReviewTable,
 } from '../../server/planning';
-import { colors, type Today } from '../api';
+import { colors, type Item, type TimerTarget, type Today } from '../api';
 import type { Save } from './Tools';
 import { mark, Palette } from './Marks';
 import { removeReviews } from './changes';
@@ -1009,9 +1011,41 @@ function ReviewGrid({
   );
 }
 
-export function TodayList({ book, today, navigate, save, openReview }: PageProps) {
+export function TodayList({
+  book,
+  today,
+  navigate,
+  save,
+  openReview,
+  startTimer,
+  timerDisabled,
+}: PageProps & {
+  startTimer: (target: TimerTarget) => void;
+  timerDisabled: boolean;
+}) {
   const items = book.entries.filter((e) => e.date === today.date && isWork(book.layout, e));
   const old = today.items.filter((i) => !i.planId);
+  const byPlan = new Map(today.items.map((i) => [i.planId, i]));
+  const active = today.items.find((i) => i.status === 'RUNNING' || i.status === 'PAUSED');
+  function timer(target: TimerTarget, item?: Item) {
+    if (item?.status === 'COMPLETED') return null;
+    const running = item?.status === 'RUNNING';
+    const paused = item?.status === 'PAUSED';
+    const locked = active && active.id !== item?.id;
+    return (
+      <button
+        className="check-timer"
+        disabled={!!locked || (!running && timerDisabled)}
+        title={locked ? '请先完成当前任务或返回转盘' : undefined}
+        onClick={() =>
+          running ? navigate('today') : startTimer(paused ? { resumeId: item.id } : target)
+        }
+      >
+        {running ? <Clock3 size={15} /> : <Play size={15} />}
+        {running ? '查看计时' : paused ? '继续计时' : '开始计时'}
+      </button>
+    );
+  }
   const done =
     items.filter((e) => e.status === 'done').length +
     old.filter((i) => i.status === 'COMPLETED').length;
@@ -1027,30 +1061,41 @@ export function TodayList({ book, today, navigate, save, openReview }: PageProps
         </button>
       </header>
       {!items.length && !old.length && <p>今天还没有安排。</p>}
-      {items.map((e) => (
-        <div className={'check-row ' + e.status} key={e.id}>
-          <button
-            onClick={() =>
-              e.source || e.table === e.column ? openReview(e.table ?? '') : navigate('planner')
-            }
-          >
-            <small>
-              {e.project && projectOf(book.layout, e).title + ' · '}
-              {e.source ? '复习' : e.table === e.column ? '独立任务' : '年表'}
-              {!inWheel(book.layout, e) && ' · 不参与转盘'}
-            </small>
-            {e.title}
-          </button>
-          <Palette items={[e]} apply={(color) => mark(book, [e], color, save)} />
-        </div>
-      ))}
+      {items.map((e) => {
+        const eligible = inWheel(book.layout, e);
+        const current = byPlan.get(e.id);
+        return (
+          <div className={'check-row ' + e.status} key={e.id}>
+            <button
+              onClick={() =>
+                e.source || e.table === e.column ? openReview(e.table ?? '') : navigate('planner')
+              }
+            >
+              <small>
+                {e.project && projectOf(book.layout, e).title + ' · '}
+                {e.source ? '复习' : e.table === e.column ? '独立任务' : '年表'}
+                {!eligible && ' · 不参与转盘，不计时'}
+              </small>
+              {e.title}
+            </button>
+            {active?.planId !== e.id && (
+              <Palette items={[e]} apply={(color) => mark(book, [e], color, save)} />
+            )}
+            {eligible && e.status === 'todo' && timer({ planId: e.id }, current)}
+          </div>
+        );
+      })}
       {old.map((i) => (
-        <div className="check-row" key={i.id}>
+        <div className={i.status === 'COMPLETED' ? 'check-row done' : 'check-row'} key={i.id}>
           <button onClick={() => navigate('today')}>
             <small>长期任务库</small>
             {i.title}
           </button>
-          {i.status === 'COMPLETED' ? '已完成' : '转盘任务'}
+          {i.status === 'COMPLETED' ? (
+            <span>已完成</span>
+          ) : (
+            i.taskId && timer({ taskId: i.taskId }, i)
+          )}
         </div>
       ))}
     </main>

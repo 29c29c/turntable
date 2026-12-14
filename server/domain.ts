@@ -196,7 +196,7 @@ export class Domain {
     return this.locked(userId, async (tx, now, user) => {
       const day = await this.ensureDay(tx, user, now);
       const { layout, revision } = await readLayout(tx, userId);
-      const blocked = await syncDay(tx, userId, day, layout);
+      const { blocked } = await syncDay(tx, userId, day, layout, now);
       const items = await tx.dailyItem.findMany({
         where: { dayId: day.id, selected: true },
         include: itemInclude,
@@ -308,21 +308,39 @@ export class Domain {
     });
   }
 
-  async continueGroup(userId: string, id: string) {
+  async startSelected(
+    userId: string,
+    target:
+      | { date: string; planId: string }
+      | { date: string; taskId: string }
+      | { continuePlanId: string },
+  ) {
     return this.locked(userId, async (tx, now, user) => {
       const day = await this.ensureDay(tx, user, now);
+      if ('date' in target && target.date !== day.date)
+        throw new AppError(409, '已进入新的一天，请刷新今日清单');
       const { layout } = await readLayout(tx, userId);
-      await syncDay(tx, userId, day, layout);
+      await syncDay(tx, userId, day, layout, now);
       const items = await tx.dailyItem.findMany({
         where: { dayId: day.id, selected: true },
         orderBy: { completedAt: { sort: 'desc', nulls: 'last' } },
       });
+      const next = items.find((i) =>
+        'taskId' in target
+          ? i.taskId === target.taskId
+          : i.planId === ('planId' in target ? target.planId : target.continuePlanId),
+      );
+      if (!next) throw new AppError(409, '此任务不在今日转盘中，无法计时');
+      // A repeated click must not open a second segment.
+      if ('date' in target && next.status === 'RUNNING') return;
       if (items.some((i) => i.status === 'RUNNING' || i.status === 'PAUSED'))
-        throw new AppError(409, '请先结束当前计时');
-      const last = items.find((i) => i.status === 'COMPLETED');
-      const next = items.find((i) => i.planId === id && i.status === 'PENDING');
-      if (!last || !next || groupOf(last, layout).groupId !== groupOf(next, layout).groupId)
-        throw new AppError(409, '请从转盘抽取任务');
+        throw new AppError(409, '请先完成当前任务或返回转盘');
+      if (next.status !== 'PENDING') throw new AppError(409, '此任务已结束，不能重复计时');
+      if ('continuePlanId' in target) {
+        const last = items.find((i) => i.status === 'COMPLETED');
+        if (!last || groupOf(last, layout).groupId !== groupOf(next, layout).groupId)
+          throw new AppError(409, '只能继续刚完成项目的下一份任务');
+      }
       await tx.dailyItem.update({ where: { id: next.id }, data: { status: 'RUNNING' } });
       await this.startSegment(tx, next.id, day.date, user.timerCapMinutes, now);
     });
@@ -348,7 +366,7 @@ export class Domain {
         throw new AppError(409, '先完成当前任务，再抽下一件事');
       }
       const { layout } = await readLayout(tx, userId);
-      await syncDay(tx, userId, day, layout);
+      await syncDay(tx, userId, day, layout, now);
       const pool = await tx.dailyItem.findMany({
         where: { dayId: day.id, selected: true, status: 'PENDING' },
         orderBy: { id: 'asc' },
@@ -399,8 +417,12 @@ export class Domain {
       if (item.status === 'COMPLETED' && action === 'complete') return serializeItem(item, now);
       if (item.day.date !== dayKey(now))
         throw new AppError(409, '已进入新的一天，请重新勾选今日任务');
-      if (!['RUNNING', 'PAUSED'].includes(item.status)) throw new AppError(409, '请先抽取任务');
+      if (!['RUNNING', 'PAUSED'].includes(item.status)) throw new AppError(409, '请先开始计时');
       if (action === 'resume' && item.status === 'PAUSED') {
+        const { layout } = await readLayout(tx, userId);
+        const { timerStopped } = await syncDay(tx, userId, item.day, layout, now);
+        if (!item.selected || timerStopped)
+          throw new AppError(409, '此任务已退出转盘，无法继续计时');
         await this.startSegment(tx, item.id, item.day.date, user.timerCapMinutes, now);
       }
       if (action !== 'resume') {
