@@ -859,12 +859,13 @@ function Grid({
       if (c.type === 'review') continue;
       const originals = selected.filter((e) => e.column === c.id);
       if (!originals.length) continue;
-      const step = inferStep(originals[0].title, originals[1]?.title);
+      const step = inferStep(originals[0].title, originals[1]?.title, originals[0].date);
+      const last = originals.at(-1)!;
       for (let i = 1; i <= distance(end, date); i++) {
         const d = addDays(end, i),
           base = originals[(i - 1) % originals.length];
         if (index.has(d + ':' + c.id)) continue;
-        const title = step ? fillValue(originals.at(-1)!.title, i, step) : base.title;
+        const title = step ? fillValue(last.title, i, step, last.date) : base.title;
         items.push({
           ...newEntry(title, d, c.id),
           block: base.block,

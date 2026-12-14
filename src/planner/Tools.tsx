@@ -275,7 +275,7 @@ export function FillPanel({
   const [mode, setMode] = useState('step'),
     [title, setTitle] = useState(selected[0]?.title ?? ''),
     [step, setStep] = useState(
-      selected.length ? inferStep(selected[0].title, selected[1]?.title) : 1,
+      selected.length ? inferStep(selected[0].title, selected[1]?.title, selected[0].date) : 1,
     ),
     [total, setTotal] = useState(100);
   const [week, setWeek] = useState([0, 1, 2, 3, 4, 5, 6]),
@@ -295,7 +295,7 @@ export function FillPanel({
       const text =
         mode === 'range'
           ? title + (a + 1) + (a + 1 === b ? '' : '～' + b)
-          : fillValue(title, i, mode === 'step' ? step : 0);
+          : fillValue(title, i, mode === 'step' ? step : 0, start);
       return {
         ...newEntry(text, d, column.id),
         units: mode === 'range' ? b - a : undefined,

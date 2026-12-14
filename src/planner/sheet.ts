@@ -38,13 +38,62 @@ export function parseTable(text: string) {
   return rows;
 }
 export const quote = (s: string) => (/[\t\n"]/.test(s) ? '"' + s.replaceAll('"', '""') + '"' : s);
-export function fillValue(text: string, i: number, step: number) {
+// Parse only whole-cell dates. Use the row as the year reference for M/D,
+// including news dates on the other side of New Year.
+function fillDate(text: string, reference?: string) {
+  const match = text.match(/^(?:(\d{4})([/-]))?(\d{1,2})([/-])(\d{1,2})$/);
+  if (!match) return;
+  const [, year, firstSeparator, month, separator, day] = match;
+  if (year && firstSeparator !== separator) return;
+  let yyyy = year;
+  if (!year) {
+    if (!reference || separator !== '/') return;
+    const gap = Number(month) - Number(reference.slice(5, 7));
+    yyyy = String(Number(reference.slice(0, 4)) + (gap < -6 ? 1 : gap > 6 ? -1 : 0));
+  }
+  const iso = [yyyy, month.padStart(2, '0'), day.padStart(2, '0')].join('-');
+  const date = new Date(iso);
+  // Do not turn an invalid date into a numeric series in the batch panel.
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== iso) return null;
+  const padded =
+    month.length === 2 &&
+    day.length === 2 &&
+    (separator === '-' || month.startsWith('0') || day.startsWith('0'));
+  return {
+    iso,
+    yearless: !year,
+    shift(offset: number) {
+      if (!Number.isInteger(offset)) return text;
+      const next = new Date(date);
+      next.setUTCDate(next.getUTCDate() + offset);
+      if (!(next.getUTCFullYear() >= 1 && next.getUTCFullYear() <= 9999)) return text;
+      const [y, m, d] = next.toISOString().slice(0, 10).split('-');
+      return (
+        (year ? y + separator : '') +
+        (padded || month.startsWith('0') ? m : Number(m)) +
+        separator +
+        (padded || day.startsWith('0') ? d : Number(d))
+      );
+    },
+  };
+}
+export function fillValue(text: string, i: number, step: number, reference?: string) {
+  if (!step || !i) return text;
+  const date = fillDate(text, reference);
+  if (date === null) return text;
+  if (date) return date.shift(step * i);
   const m = text.match(/^(.*?)(\d+)([^\d]*)$/s);
-  if (!m || !step) return text;
+  if (!m) return text;
   const value = Number(m[2]) + step * i;
   return m[1] + (m[2].startsWith('0') ? String(value).padStart(m[2].length, '0') : value) + m[3];
 }
-export function inferStep(a: string, b?: string) {
+export function inferStep(a: string, b?: string, reference?: string) {
+  const first = fillDate(a, reference);
+  if (first) {
+    if (!b) return 1;
+    const second = fillDate(b, first.iso);
+    return second && second.yearless === first.yearless ? distance(first.iso, second.iso) : 0;
+  }
   const m = a.match(/^(\D*)(\d{1,5})(\D*)$/);
   if (!m) return 0;
   if (!b) return 1;

@@ -791,6 +791,27 @@ test('planner import helpers keep blanks, quoted lines and numeric codes intact'
   assert.equal(inferStep('编号2.1.6'), 0);
   assert.equal(inferStep('210106试题'), 0);
 });
+test('date fill advances calendar days, keeping the source format and inferred interval', () => {
+  const first = '2027/2/1';
+  const step = inferStep(first);
+  assert.equal(step, 1);
+  assert.equal(fillValue(first, 1, step), '2027/2/2');
+  assert.equal(fillValue(first, 28, step), '2027/3/1');
+  assert.equal(fillValue('2028/02/28', 1, step), '2028/02/29');
+  assert.equal(fillValue('2028/02/28', 2, step), '2028/03/01');
+  assert.equal(fillValue('2027/12/31', 1, step), '2028/1/1');
+  assert.equal(fillValue('2027-12-31', 1, step), '2028-01-01');
+  assert.equal(inferStep('2027/1/30', '2027/2/1'), 2);
+  assert.equal(fillValue(first, 2, 2), '2027/2/5');
+  assert.equal(inferStep('2028-03-01', '2028-02-29'), -1);
+  assert.equal(fillValue(first, 1, -1), '2027/1/31');
+  assert.equal(inferStep('12/31', '1/1', '2026-12-13'), 1);
+  assert.equal(fillValue('2/28', 1, 1, '2028-02-28'), '2/29');
+  assert.equal(inferStep('2027/2/29'), 0);
+  assert.equal(fillValue('2027/2/29', 1, 1), '2027/2/29');
+  assert.equal(inferStep(first, '练习02'), 0);
+  assert.equal(fillValue(first, 1, 0), first);
+});
 test('shifting, distributing, rest dates, double days, cumulative and undo across years', () => {
   const entries = Array.from({ length: 6 }, (_, i) =>
     newEntry('阅读' + (i + 1), addDays('2026-12-29', i), 'col-0'),

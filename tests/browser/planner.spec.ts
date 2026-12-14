@@ -387,7 +387,7 @@ test('project borders, inline editing, merged headings, next rows and zoom', asy
     await expect(dateCell(0)).toHaveCSS('background-color', 'rgb(69, 107, 57)');
     const input = page.getByLabel('编辑单元格');
     await cell(0).dblclick();
-    await input.fill('新闻01');
+    await input.fill('2027/2/1');
     await input.press('Enter');
     await saved();
     await button('插入').click();
@@ -453,7 +453,8 @@ test('project borders, inline editing, merged headings, next rows and zoom', asy
       await cell(0).locator('.cell-copy').tap();
       await expect(cell(0).locator('.handle')).toBeVisible({ timeout: 2000 });
       await swipe('.handle', 3);
-      await expect(cell(3)).toContainText('新闻04');
+      await expect(cell(1)).toContainText('2027/2/2');
+      await expect(cell(3)).toContainText('2027/2/4');
       await touch.detach();
     } else {
       const drag = async (selector: string, to: number, col = 0) => {
@@ -473,25 +474,27 @@ test('project borders, inline editing, merged headings, next rows and zoom', asy
       await expect(cell(0)).toHaveClass(/frame-start/);
       await cell(0).click();
       await page.locator('.handle').dblclick();
-      await expect(cell(3)).toContainText('新闻04');
+      await expect(cell(1)).toContainText('2027/2/2');
+      await expect(cell(3)).toContainText('2027/2/4');
       await page.getByTitle('撤销', { exact: true }).click();
-      await expect(cell(3)).not.toContainText('新闻04');
+      await expect(cell(3)).not.toContainText('2027/2/4');
       await cell(0).click();
       await drag('.handle', 3);
-      await expect(cell(3)).toContainText('新闻04');
+      await expect(cell(1)).toContainText('2027/2/2');
+      await expect(cell(3)).toContainText('2027/2/4');
       await cell(0).locator('.frame-name').click();
       await drag('.move-grip', 2);
-      await expect(cell(-1)).toContainText('新闻01');
+      await expect(cell(-1)).toContainText('2027/2/1');
       await expect(cell(2)).toHaveClass(/frame-end/);
       await page.getByTitle('撤销', { exact: true }).click();
-      await expect(cell(0)).toContainText('新闻01');
+      await expect(cell(0)).toContainText('2027/2/1');
       await cell(0).locator('.frame-name').click();
       page.once('dialog', (d) => d.accept());
       await button('归档项目框').click();
-      await expect(cell(0)).not.toContainText('新闻01');
+      await expect(cell(0)).not.toContainText('2027/2/1');
       await button('已归档').click();
       await button('恢复项目').click();
-      await expect(cell(0)).toContainText('新闻01');
+      await expect(cell(0)).toContainText('2027/2/1');
       await cell(0).locator('.frame-name').click();
       await button('安排复习').click();
       await button('安排 3 轮复习').click();
