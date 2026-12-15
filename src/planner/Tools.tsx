@@ -113,7 +113,7 @@ export function SchedulePanel({
       return { error: (e as Error).message };
     }
   }, [JSON.stringify(spec), entries, active]);
-  if (!eligible.length) return <p>请选择待办任务。已完成、跳过、锁定和正在计时的任务不会移动。</p>;
+  if (!eligible.length) return <p>请选择待办任务。已完成、搁置、锁定和正在计时的任务不会移动。</p>;
   const rows = new Map<string, string[]>();
   const movingIds = new Set(spec.ids);
   const occupied = new Set(

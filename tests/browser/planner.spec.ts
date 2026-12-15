@@ -222,7 +222,7 @@ test('independent homework maps by subject and type, read-only by day', async ({
     await expect(cell(0)).toHaveAttribute('aria-readonly', 'true');
     await expect(cell(0).locator('button')).toHaveCSS('border-top-style', 'dashed');
     await expect(cell(0).locator('.move-grip,.handle,.cell-details')).toHaveCount(0);
-    const filter = page.getByRole('switch', { name: '隐藏今日空列' });
+    const filter = page.getByRole('switch', { name: '只看今日待办' });
     await filter.click();
     await expect(head).toHaveCount(1);
     await expect(head).toHaveClass(/projection-title/);
@@ -245,6 +245,10 @@ test('independent homework maps by subject and type, read-only by day', async ({
     await button('个人年表').click();
     await expect(cell(1)).toHaveText('数据结构课本');
     await expect(cell(1).locator('button')).toHaveCount(1);
+    await filter.click();
+    await expect(head).toHaveCount(0);
+    await filter.click();
+    await expect(cell(0)).toHaveText('数据结构课本');
     if (info.project.name === 'desktop') {
       await button('更多操作').click();
       const file = page.waitForEvent('download');
@@ -928,13 +932,13 @@ test('paste replaces stacked tasks and linked rounds in one undoable edit', asyn
   }
 });
 
-test('hide empty columns uses today, preserves marks and reveals filtered search results', async ({
+test('today filter keeps mixed cells until the last todo is marked and reveals hidden search results', async ({
   page,
 }, info) => {
   const db = makeTestDb();
   const user = await seedUser(db, 'filter_' + Date.now());
   const button = (name: string) => page.getByRole('button', { name, exact: true });
-  const filter = page.getByRole('switch', { name: '隐藏今日空列' });
+  const filter = page.getByRole('switch', { name: '只看今日待办' });
   const head = page.locator('.col-title');
   const date = dayKey(new Date());
   const layout = emptyLayout();
@@ -951,13 +955,16 @@ test('hide empty columns uses today, preserves marks and reveals filtered search
   layout.blocks.push({
     id: 'box',
     project: 'p',
-    columns: ['col-1', 'col-2'],
+    columns: ['col-1', 'col-2', 'col-3'],
     start: date,
     end: addDays(date, 1),
   });
   const entries = [
     newEntry('日语草稿', date, 'col-0'),
     { ...newEntry('今日观影', date, 'col-1'), block: 'box', project: 'p', status: 'done' as const },
+    { ...newEntry('写影评', date, 'col-1'), block: 'box', project: 'p', white: true },
+    { ...newEntry('完成项', date, 'col-2'), block: 'box', project: 'p', status: 'done' as const },
+    { ...newEntry('搁置项', date, 'col-3'), block: 'box', project: 'p', status: 'skip' as const },
     { ...newEntry('明日计划', addDays(date, 1), 'col-2'), block: 'box', project: 'p' },
   ];
   try {
@@ -975,7 +982,8 @@ test('hide empty columns uses today, preserves marks and reveals filtered search
     await filter.click();
     await expect(head).toHaveText(['任务 2']);
     await expect(page.locator('.subject-settings')).toHaveText(['娱乐']);
-    await expect(page.locator('.now .sheet-cell.done')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('.now .sheet-cell')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('.now .sheet-cell')).toContainText('+1');
     await page.reload();
     await expect(filter).toBeChecked();
     await expect(head).toHaveCount(1);
@@ -993,11 +1001,18 @@ test('hide empty columns uses today, preserves marks and reveals filtered search
     await button('关闭侧栏').click();
     await filter.click();
     await page.locator('.now .cell-copy').click();
-    page.once('dialog', (dialog) => dialog.accept());
-    await page.getByRole('grid').press('Delete');
+    await button('黄色 · 搁置').click();
+    await expect(head).toHaveCount(0);
+    await expect(page.getByText('今天没有可显示的待办')).toBeVisible();
+    await button('撤销').click();
+    await expect(head).toHaveText(['任务 2']);
+    await page.locator('.now .cell-copy').click();
+    await button('绿色 · 已完成').click();
     await expect(head).toHaveCount(0);
     await button('显示全部列').click();
     await expect(head).toHaveCount(5);
+    await expect(page.locator('.now .sheet-cell.done')).toHaveCount(2);
+    await expect(page.locator('.now .sheet-cell.skip')).toContainText('搁置项');
     await expect(page.locator('.now .annual-draft')).toContainText('日语草稿');
     await expect(page.getByRole('grid')).toContainText('明日计划');
   } finally {

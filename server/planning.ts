@@ -208,15 +208,23 @@ export function annualView(layout: Layout, entries: Entry[]) {
     }
     tables.set(t.id, { column, project: t.project, title: path?.title ?? t.title });
   }
-  type Link = { project: string; title: string; table: string };
+  type Link = { project: string; title: string; table: string; hasTodo: boolean };
   const links = new Map<string, Link[]>();
   for (const e of entries) {
     const group = tables.get(e.column);
     if (!group || !e.date) continue;
     const key = e.date + ':' + group.column.id;
     const list = links.get(key) ?? [];
-    if (!list.some((x) => x.project === group.project))
-      list.push({ project: group.project, title: group.title, table: e.column });
+    // A single project link can represent multiple tasks across several tables.
+    const link = list.find((x) => x.project === group.project);
+    if (link) link.hasTodo ||= e.status === 'todo';
+    else
+      list.push({
+        project: group.project,
+        title: group.title,
+        table: e.column,
+        hasTodo: e.status === 'todo',
+      });
     group.column.width = Math.max(group.column.width, Math.min(320, list.length * 116));
     links.set(key, list);
   }

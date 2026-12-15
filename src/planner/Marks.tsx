@@ -33,7 +33,7 @@ export function mark(book: Book, items: Entry[], color: Mark, save: Save) {
 }
 const labels = {
   done: '绿色 · 已完成',
-  skip: '黄色 · 跳过',
+  skip: '黄色 · 搁置',
   white: '白色 · 待办',
   clear: '取消颜色',
 };

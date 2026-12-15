@@ -1373,6 +1373,15 @@ test('independent reviews share a type column, keep their own stable project IDs
       .sort(),
     projects.map((x) => x.title).sort(),
   );
+  const mixed = annualView(layout, [
+    { ...put[0], status: 'done' },
+    put[1],
+    { ...put[2], status: 'skip' },
+  ]);
+  assert.deepEqual(
+    mixed.links.get(date + ':' + columns[1].id)?.map((x) => x.hasTodo),
+    [true, false],
+  );
   const today = async () => (await call(user, 'GET', '/today')).json().items;
   assert.equal((await today()).length, 3);
   const { item, today: wheel } = (await draw()).json();

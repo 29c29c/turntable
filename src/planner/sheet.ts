@@ -161,7 +161,7 @@ export async function exportSheet({ entries, layout }: Book, year: number) {
       e.finished ?? '',
       e.delays ?? 0,
       isDraft(layout, e) ? '待安排' : e.source ? '复习' : '',
-      { done: '已完成', skip: '跳过', todo: '待办' }[e.status],
+      { done: '已完成', skip: '搁置', todo: '待办' }[e.status],
     ]);
   utils.book_append_sheet(
     workbook,

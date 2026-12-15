@@ -173,7 +173,7 @@ test('open planner marks elapsed dates and months at Beijing 04:00 across years'
     await expect(row('2026-12-30').locator('.date-cell')).toHaveCSS('background-color', green);
     await expect(dec.locator('.month-cell')).not.toHaveClass(/elapsed/);
     await expect(jan.locator('.elapsed')).toHaveCount(0);
-    await page.getByRole('switch', { name: '隐藏今日空列' }).click();
+    await page.getByRole('switch', { name: '只看今日待办' }).click();
     await expect(page.locator('.col-title')).toHaveText(['任务 1']);
     now = new Date('2027-01-01T04:00:00+08:00');
     await Promise.all([

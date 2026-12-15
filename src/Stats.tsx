@@ -421,7 +421,7 @@ function PlanStats({ data, today }: { data: StatsData['planning']; today: string
       <h2>年表进度</h2>
       <p>
         完成 {done} / {rows.length} 份（{rows.length ? Math.round((done / rows.length) * 100) : 0}
-        %）　跳过 {rows.filter((r) => r.status === 'skip').length} 份　待补排{' '}
+        %）　搁置 {rows.filter((r) => r.status === 'skip').length} 份　待补排{' '}
         {rows.filter((r) => r.date < today && r.status === 'todo').length} 份
       </p>
       <p>
@@ -460,7 +460,7 @@ function PlanStats({ data, today }: { data: StatsData['planning']; today: string
                 <li key={e.date + e.id}>
                   {e.date}　{e.title}　
                   {e.delays ? '原定 ' + e.original + '，延期 ' + e.delays + ' 次　' : ''}
-                  {e.finished ? e.finished + ' 完成' : e.status === 'skip' ? '跳过' : '待办'}
+                  {e.finished ? e.finished + ' 完成' : e.status === 'skip' ? '搁置' : '待办'}
                 </li>
               ))}
             </ul>

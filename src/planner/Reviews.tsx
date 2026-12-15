@@ -815,7 +815,7 @@ function ReviewGrid({
     [date, setDate] = useState('');
   const update = (e: Entry) => save({ put: [e], remove: [] });
   function cell(e: Entry) {
-    const title = { done: '已完成', todo: '待办', skip: '跳过' }[e.status];
+    const title = { done: '已完成', todo: '待办', skip: '搁置' }[e.status];
     return (
       <td key={e.id} className={e.status + (e.date === day ? ' due' : '')}>
         <div className="rv-cell">

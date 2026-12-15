@@ -312,7 +312,7 @@ export function ArchivePanel({
                       {e.date} ·{' '}
                       {isDraft(layout, e)
                         ? '待安排'
-                        : { todo: '待办', done: '已完成', skip: '跳过' }[e.status]}
+                        : { todo: '待办', done: '已完成', skip: '搁置' }[e.status]}
                     </small>
                     <div>{e.title}</div>
                     {e.note && <small>{e.note}</small>}

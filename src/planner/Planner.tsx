@@ -265,24 +265,26 @@ function Grid({
     | undefined
   >(undefined);
   const filterKey = 'annual-hide-empty-' + userId;
-  const [hideEmpty, setHideEmpty] = useState(() => sessionStorage.getItem(filterKey) === '1');
+  const [todayOnly, setTodayOnly] = useState(() => sessionStorage.getItem(filterKey) === '1');
   function filterToday(enabled: boolean) {
     sessionStorage.setItem(filterKey, enabled ? '1' : '0');
-    setHideEmpty(enabled);
+    setTodayOnly(enabled);
   }
   const unfiltered = useMemo(() => visibleColumns(annual.columns), [annual]);
   function todayColumns() {
-    const scheduled = new Set<string>();
+    const todoColumns = new Set<string>();
     for (const e of entries) {
-      if (e.date <= now && now <= (e.end ?? e.date) && !isDraft(layout, e)) scheduled.add(e.column);
+      if (e.status === 'todo' && e.date === now && isWork(layout, e)) todoColumns.add(e.column);
     }
     return unfiltered.filter((c) =>
-      c.type === 'review' ? annual.links.has(now + ':' + c.id) : scheduled.has(c.id),
+      c.type === 'review'
+        ? annual.links.get(now + ':' + c.id)?.some((link) => link.hasTodo)
+        : todoColumns.has(c.id),
     );
   }
   const cols = useMemo(
-    () => (hideEmpty ? todayColumns() : unfiltered),
-    [hideEmpty, unfiltered, annual, entries, layout, now],
+    () => (todayOnly ? todayColumns() : unfiltered),
+    [todayOnly, unfiltered, annual, entries, layout, now],
   );
   const groups = useMemo(() => {
     const result: { label: string; width: number; first: Column }[] = [];
@@ -393,9 +395,9 @@ function Grid({
   }
   function toggleToday() {
     // Keep the current cell by column ID when neighbouring columns disappear.
-    const next = hideEmpty ? unfiltered : todayColumns();
+    const next = todayOnly ? unfiltered : todayColumns();
     const col = next.findIndex((c) => c.id === cols[b.col]?.id);
-    filterToday(!hideEmpty);
+    filterToday(!todayOnly);
     setPanel(undefined);
     select({
       date: b.date,
@@ -605,7 +607,7 @@ function Grid({
     focusId?: string,
     setting?: Book['layout']['subjectSettings'][number],
   ) {
-    if (hideEmpty && focusId && !cols.some((c) => c.id === focusId)) filterToday(false);
+    if (todayOnly && focusId && !cols.some((c) => c.id === focusId)) filterToday(false);
     nextColumn.current = focusId;
     const next = setting ? setSubjectWheel(layout, setting.subject, setting.wheel) : layout;
     commit({ put: [], remove: [], layout: { ...next, columns } });
@@ -838,12 +840,12 @@ function Grid({
         current.layout === layout
           ? writableCols
           : visibleColumns(annualView(current.layout, current.entries).columns).filter(
-              (c) => c.type !== 'review' && (!hideEmpty || writableCols.some((w) => w.id === c.id)),
+              (c) => c.type !== 'review' && (!todayOnly || writableCols.some((w) => w.id === c.id)),
             );
       const at = available.findIndex((c) => c.id === column.id);
       if (at < 0) throw Error('目标列已变化，请重新选择');
-      if (hideEmpty && table.some((row) => row.length > available.length - at))
-        throw Error('粘贴范围超出可见列，请先关闭「隐藏今日空列」');
+      if (todayOnly && table.some((row) => row.length > available.length - at))
+        throw Error('粘贴范围超出可见列，请先关闭「只看今日待办」');
       return pasteValues(current, start, available, at, table);
     });
   }
@@ -1083,7 +1085,7 @@ function Grid({
       return;
     }
     if (e.source || e.column === e.table) return openReview(e.table ?? '', e.date);
-    if (col < 0 && hideEmpty) {
+    if (col < 0 && todayOnly) {
       col = unfiltered.findIndex((c) => c.id === e.column);
       if (col >= 0) filterToday(false);
     }
@@ -1106,7 +1108,7 @@ function Grid({
             : e.status === 'done'
               ? '已完成'
               : e.status === 'skip'
-                ? '跳过'
+                ? '搁置'
                 : '待办'}
         </small>
         {!!e.delays && (
@@ -1145,7 +1147,7 @@ function Grid({
           )}
           {task && (
             <button onClick={() => status([e], e.status === 'skip' ? 'todo' : 'skip')}>
-              {e.status === 'skip' ? '恢复待办' : '跳过'}
+              {e.status === 'skip' ? '恢复待办' : '搁置'}
             </button>
           )}
           {task && e.status === 'todo' && (
@@ -1315,13 +1317,13 @@ function Grid({
           )}
           <button
             role="switch"
-            aria-checked={hideEmpty}
+            aria-checked={todayOnly}
             className="today-filter"
-            title="只显示今天有安排的列，待安排草稿不计入"
+            title="只显示今天仍有待办的列，草稿、已完成和已搁置的任务不计入"
             onClick={toggleToday}
           >
             <span aria-hidden="true" />
-            隐藏今日空列
+            只看今日待办
           </button>
           <button title="搜索" onClick={() => show('find')}>
             <Search />
@@ -1348,9 +1350,9 @@ function Grid({
             单击或拖动画出便签　取消 <X />
           </button>
         )}
-        {hideEmpty && !cols.length && !panel && (
+        {todayOnly && !cols.length && !panel && (
           <div className="no-today-columns" style={{ left: (frozen * zoom) / 100 }}>
-            <span>今天没有可显示的安排</span>
+            <span>今天没有可显示的待办</span>
             <button onClick={toggleToday}>显示全部列</button>
           </div>
         )}
@@ -2170,7 +2172,7 @@ function Grid({
                   {selected.length > 1 && (
                     <>
                       <button onClick={() => status(selected, 'done')}>全部完成</button>
-                      <button onClick={() => status(selected, 'skip')}>全部跳过</button>
+                      <button onClick={() => status(selected, 'skip')}>全部搁置</button>
                       <button onClick={() => status(selected, 'todo')}>恢复待办</button>
                       <button onClick={() => show('move')}>调整排期</button>
                       <button onClick={() => show('review')}>安排复习</button>
@@ -2352,7 +2354,7 @@ function Grid({
             <button onClick={() => setPanel('detail')}>已选 {selected.length} 项</button>
           </>
         )}
-        <small>绿色完成 · 黄色跳过 · 白色待办</small>
+        <small>绿色完成 · 黄色搁置 · 白色待办</small>
         <span>
           <CheckCircle2 />
           {saving ? '保存中…' : error ? '未保存' : '已保存'}
