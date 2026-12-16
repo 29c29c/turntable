@@ -12,6 +12,7 @@ import {
   blockedTaskIds,
   columnLabel,
   isArchived,
+  isArchivedReviewTask,
   emptyLayout,
   entrySchema,
   inWheel,
@@ -21,6 +22,7 @@ import {
   projectOf,
   projectTitle,
   reviews,
+  reviewArchived,
   schedule,
   scheduleSchema,
   type Book,
@@ -291,7 +293,8 @@ export function plannerRoutes(app: FastifyInstance, domain: Domain) {
       });
       if (active?.planId && patch.layout) {
         const running = original.get(active.planId);
-        if (running && isArchived(l, running))
+        // Ending a review releases its timer through syncDay, preserving elapsed time.
+        if (running && isArchived(l, running) && !isArchivedReviewTask(l, running))
           throw new AppError(409, '这列还有计时中的任务，请先完成或返回转盘');
       }
       // Removing a review table (or undoing that removal) may only
@@ -308,6 +311,11 @@ export function plannerRoutes(app: FastifyInstance, domain: Domain) {
           if (!prior || !isDeepStrictEqual(withoutReview(prior), withoutReview(e)))
             throw new AppError(409, '请先恢复归档，再修改任务');
           continue;
+        }
+        // Filling from a linked cell must not extend an ended review.
+        if (!prior && reviewArchived(l, e)) {
+          delete e.table;
+          delete e.rounds;
         }
         const frame = blockAt(ranges, e.column, e.date);
         if (!frame) continue;
@@ -341,7 +349,7 @@ export function plannerRoutes(app: FastifyInstance, domain: Domain) {
         const prior = original.get(e.id);
         if (!prior || e.title === prior.title) continue;
         for (const child of bySource.get(e.id) ?? []) {
-          if (!edited.has(child.id) && child.title.endsWith(prior.title))
+          if (!edited.has(child.id) && !isArchived(l, child) && child.title.endsWith(prior.title))
             extras.push(
               entrySchema.parse({
                 ...child,

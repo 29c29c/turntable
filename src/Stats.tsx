@@ -422,7 +422,7 @@ function PlanStats({ data, today }: { data: StatsData['planning']; today: string
       <p>
         完成 {done} / {rows.length} 份（{rows.length ? Math.round((done / rows.length) * 100) : 0}
         %）　搁置 {rows.filter((r) => r.status === 'skip').length} 份　待补排{' '}
-        {rows.filter((r) => r.date < today && r.status === 'todo').length} 份
+        {rows.filter((r) => r.date < today && r.status === 'todo' && !r.archived).length} 份
       </p>
       <p>
         新学及其他 {minutes(data.studySeconds)}　复习 {minutes(data.reviewSeconds)}　复习完成{' '}
@@ -452,15 +452,21 @@ function PlanStats({ data, today }: { data: StatsData['planning']; today: string
               <span>
                 完成 {items.filter((r) => r.status === 'done').length}/{items.length}
               </span>
-              <span>剩余 {items.filter((r) => r.status === 'todo').length} 份</span>延期{' '}
-              {items.reduce((n, r) => n + r.delays, 0)} 次
+              <span>剩余 {items.filter((r) => r.status === 'todo' && !r.archived).length} 份</span>
+              延期 {items.reduce((n, r) => n + r.delays, 0)} 次
             </summary>
             <ul>
               {items.map((e) => (
                 <li key={e.date + e.id}>
                   {e.date}　{e.title}　
                   {e.delays ? '原定 ' + e.original + '，延期 ' + e.delays + ' 次　' : ''}
-                  {e.finished ? e.finished + ' 完成' : e.status === 'skip' ? '搁置' : '待办'}
+                  {e.finished
+                    ? e.finished + ' 完成'
+                    : e.status === 'skip'
+                      ? '搁置'
+                      : e.archived
+                        ? '已归档'
+                        : '待办'}
                 </li>
               ))}
             </ul>

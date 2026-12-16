@@ -35,6 +35,7 @@ const column = z.object({
 });
 const table = z.object({
   id,
+  archivedOn: iso.optional(),
   title: name,
   project: id,
   kind: z.enum(['linked', 'standalone']),
@@ -155,8 +156,22 @@ export const isTask = (c: Column) => c.type === 'task' || c.type === 'review';
 export function columnLabel(c: Column) {
   return c.subject ? c.subject + ' · ' + c.title : c.title;
 }
+export function reviewTableId(layout: Layout, e: Entry) {
+  if (e.table) return e.table;
+  if (e.source && e.project) return 'legacy-' + e.project;
+  if (e.rounds) return 'legacy-' + projectOf(layout, e).id;
+}
+export function reviewArchived(layout: Layout, e: Entry) {
+  const id = reviewTableId(layout, e);
+  return !!id && layout.tables.some((t) => t.id === id && t.archivedOn);
+}
+// A linked annual original remains active when its reviews end.
+export function isArchivedReviewTask(layout: Layout, e: Entry) {
+  return (!!e.source || e.column === e.table) && reviewArchived(layout, e);
+}
 export function isArchived(layout: Layout, e: Entry) {
   return (
+    isArchivedReviewTask(layout, e) ||
     layout.columns.some((c) => c.id === e.column && !!c.archivedOn) ||
     (!!e.block && layout.blocks.some((b) => b.id === e.block && b.archivedOn))
   );
@@ -173,7 +188,7 @@ export function isWork(layout: Layout, e: Entry) {
 }
 export function isEditableTask(layout: Layout, e: Entry) {
   const col = layout.columns.find((c) => c.id === e.column);
-  return col ? !isArchived(layout, e) && isTask(col) : !!e.source || !!e.table;
+  return !isArchived(layout, e) && (col ? isTask(col) : !!e.source || !!e.table);
 }
 // Only dated independent work gets a read-only annual projection. The actual
 // entries stay in their tables. A type shares one column across projects/tables.
@@ -186,7 +201,7 @@ export function annualView(layout: Layout, entries: Entry[]) {
   const byType = new Map<string, Column>();
   const tables = new Map<string, { column: Column; project: string; title: string }>();
   for (const t of layout.tables) {
-    if (t.kind !== 'standalone' || !dated.has(t.id)) continue;
+    if (t.archivedOn || t.kind !== 'standalone' || !dated.has(t.id)) continue;
     const p = projects.get(t.project);
     const path = p && projectPath(layout, p);
     const subject = path?.subject,
@@ -301,7 +316,7 @@ export function newEntry(title: string, date: string, column: string): Entry {
 }
 export function reviews(layout: Layout, e: Entry) {
   const column = e.table ?? layout.columns.find((c) => c.type === 'review')?.id ?? 'col-5';
-  if (!e.rounds || !e.finished) return [];
+  if (!e.rounds || !e.finished || reviewArchived(layout, e)) return [];
   return e.rounds.map(({ days, label }, i) => ({
     ...newEntry(label + ' · ' + e.title, addDays(e.finished!, days), column),
     table: e.table,

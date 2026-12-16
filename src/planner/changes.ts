@@ -3,7 +3,7 @@ import {
   columnLabel,
   newEntry,
   isArchived,
-  projectOf,
+  reviewTableId,
   type Book,
   type Column,
   type Patch,
@@ -69,8 +69,14 @@ export function pasteValues(
   };
 }
 
-export function reviewId(book: Book, e: Entry) {
-  return e.table ?? (e.rounds ? 'legacy-' + projectOf(book.layout, e).id : undefined);
+// Use the latest layout so archiving immediately after a note blur keeps the edit.
+export function setReviewArchive(book: Book, targets: ReviewTable[], archivedOn?: string): Patch {
+  const { layout } = book;
+  const ids = new Set(targets.map((t) => t.id));
+  const tables = layout.tables.map((t) => (ids.delete(t.id) ? { ...t, archivedOn } : t));
+  // Pre-table schedules use a virtual linked table until its first edit.
+  for (const t of targets) if (ids.has(t.id)) tables.push({ ...t, archivedOn });
+  return { layout: { ...layout, tables }, put: [], remove: [] };
 }
 
 // Unlinking a yearly task only removes its generated rounds. Standalone
@@ -87,7 +93,11 @@ export function removeReviews(
   const roots = entries.filter(
     (e) =>
       !e.source &&
-      (frame ? e.block === frame.id : chosen ? chosen.has(e.id) : ids.has(reviewId(book, e) ?? '')),
+      (frame
+        ? e.block === frame.id
+        : chosen
+          ? chosen.has(e.id)
+          : ids.has(reviewTableId(layout, e) ?? '')),
   );
   const sources = new Set(roots.map((e) => e.id));
   const remove = entries.filter((e) => e.source && sources.has(e.source)).map((e) => e.id);

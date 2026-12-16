@@ -1,5 +1,5 @@
 import type { Book, Entry } from '../../server/planning';
-import { isEditableTask } from '../../server/planning';
+import { isArchived, isEditableTask } from '../../server/planning';
 import type { Save } from './Tools';
 
 export type Mark = 'done' | 'skip' | 'white' | 'clear';
@@ -14,7 +14,14 @@ export function mark(book: Book, items: Entry[], color: Mark, save: Save) {
   );
   const cancel = new Set(
     book.entries
-      .filter((e) => e.source && sources.has(e.source) && e.status === 'todo' && !e.locked)
+      .filter(
+        (e) =>
+          e.source &&
+          sources.has(e.source) &&
+          e.status === 'todo' &&
+          !e.locked &&
+          !isArchived(book.layout, e),
+      )
       .map((e) => e.id),
   );
   if (

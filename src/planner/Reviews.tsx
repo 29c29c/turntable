@@ -1,5 +1,7 @@
 import { useMemo, useState, useEffect } from 'react';
 import {
+  Archive,
+  ArchiveRestore,
   BookOpenCheck,
   CalendarDays,
   Check,
@@ -19,6 +21,8 @@ import {
   projectTitle,
   columnLabel,
   isArchived,
+  reviewTableId,
+  reviewArchived,
   isWork,
   inWheel,
   type Book,
@@ -29,14 +33,17 @@ import {
 import { colors, type Item, type TimerTarget, type Today } from '../api';
 import type { Save } from './Tools';
 import { mark, Palette } from './Marks';
-import { removeReviews } from './changes';
+import { removeReviews, setReviewArchive } from './changes';
+import type { useBook } from './useBook';
 import { reshape } from '../../server/blocks';
 import { ProjectFields, ReviewTree } from './ReviewProjects';
 import './reviews.css';
 
 type Rounds = NonNullable<Entry['rounds']>;
 type Actions = { save: Save; notify: (s: string) => void };
-type PageProps = Actions & {
+type PageProps = {
+  save: ReturnType<typeof useBook>['save'];
+  notify: Actions['notify'];
   targetTable: string;
   targetDate?: string;
   selectTable: (id: string) => void;
@@ -116,7 +123,7 @@ export function ReviewPanel({
         ? projectOf(layout, usable[0])
         : undefined;
   const available = layout.tables.filter(
-    (t) => t.kind === 'linked' && t.rounds && t.project === project?.id,
+    (t) => !t.archivedOn && t.kind === 'linked' && t.rounds && t.project === project?.id,
   );
   const [tableId, setId] = useState(available[0]?.id ?? ''),
     [title, setTitle] = useState('周期回顾');
@@ -130,6 +137,11 @@ export function ReviewPanel({
     return <p>请先把跨列选区框成项目，再安排复习。</p>;
   if (!unframed && usable.some((e) => projectOf(layout, e).id !== project.id))
     return <p>请一次选择同一项目的任务。</p>;
+  if (
+    (frame?.table && layout.tables.some((t) => t.id === frame.table && t.archivedOn)) ||
+    (usable.length && usable.every((e) => reviewArchived(layout, e)))
+  )
+    return <p>该复习表已归档。需要继续时，可在「周期复习」的「已归档」中恢复。</p>;
   const fresh = usable.filter((e) => !e.rounds);
   if (!fresh.length && (!frame || frame.table))
     return <p>选中的任务已有安排，可在「周期复习」中跟进。</p>;
@@ -371,7 +383,7 @@ export function Reviews({
       if (!e.table && !e.rounds) continue;
       const p = projectOf(layout, e);
       if (!projects.has(p.id)) projects.set(p.id, p);
-      const id = e.table ?? 'legacy-' + p.id;
+      const id = reviewTableId(layout, e)!;
       if (!roots.has(id)) {
         roots.set(id, []);
         if (!e.table && !tables.some((t) => t.id === id))
@@ -400,13 +412,33 @@ export function Reviews({
     tab(table);
     setMode(undefined);
   }
+  const archived = tables.filter((t) => t.archivedOn);
+  const browsingArchive = archived.some((t) => t.id === tid);
+  const visibleTables = browsingArchive ? archived : tables.filter((t) => !t.archivedOn);
   const project =
     projects.find(
-      (p) => p.id === pid && (mode === 'table' || tables.some((t) => t.project === p.id)),
-    ) ?? projects.find((p) => tables.some((t) => t.project === p.id));
-  const tabs = tables.filter((t) => t.project === project?.id),
+      (p) => p.id === pid && (mode === 'table' || visibleTables.some((t) => t.project === p.id)),
+    ) ?? projects.find((p) => visibleTables.some((t) => t.project === p.id));
+  const tabs = visibleTables.filter((t) => t.project === project?.id),
     current = tabs.find((t) => t.id === tid) ?? tabs[0];
   const [days, setDays] = useState('');
+  function archive(all: boolean) {
+    if (!current || !project) return;
+    const targets = all ? tabs : [current];
+    const name = all
+      ? '「' + project.title + '」下的 ' + tabs.length + ' 张表'
+      : '「' + current.title + '」';
+    const prompt = browsingArchive
+      ? '恢复' + name + '？未完成的任务将按原日期重新显示。'
+      : '归档' +
+        name +
+        '？未完成的复习和独立任务也将停止提醒，相关计时会停止。年表原任务、备注和历史记录保留。';
+    if (!confirm(prompt)) return;
+    save((latest) => setReviewArchive(latest, targets, browsingArchive ? undefined : today.date));
+    tab(browsingArchive ? current.id : '');
+    setHighlight(undefined);
+    setFocus(undefined);
+  }
   function discard(all: boolean) {
     if (!current || !project) return;
     const targets = all ? tabs : [current];
@@ -432,13 +464,15 @@ export function Reviews({
   const creating = view === 'project' && source === 'new';
   const editing = view === 'edit';
   const day = focus || today.date;
-  const scheduled = tabs.flatMap((t) =>
-    (roots.get(t.id) ?? []).flatMap((root) =>
-      [root, ...(children.get(root.id) ?? [])]
-        .filter((e) => e.date === day)
-        .map((e) => ({ t, e, root })),
-    ),
-  );
+  const scheduled = browsingArchive
+    ? []
+    : tabs.flatMap((t) =>
+        (roots.get(t.id) ?? []).flatMap((root) =>
+          [root, ...(children.get(root.id) ?? [])]
+            .filter((e) => e.date === day)
+            .map((e) => ({ t, e, root })),
+        ),
+      );
   useEffect(() => {
     const table = document.querySelector('.reviews .rv-scroll');
     if (!table) return;
@@ -461,6 +495,7 @@ export function Reviews({
           <button
             className="rv-create"
             onClick={() => {
+              tab('');
               setMode('project');
               setDays('');
               setSource(frames.length ? 'annual' : 'new');
@@ -470,10 +505,25 @@ export function Reviews({
             <Plus size={17} /> 添加项目
           </button>
         </div>
+        {archived.length > 0 && (
+          <button
+            className="rv-archive"
+            aria-pressed={browsingArchive}
+            onClick={() => {
+              const first = browsingArchive ? tables.find((t) => !t.archivedOn) : archived[0];
+              open(first?.project ?? '', first?.id ?? '');
+              setFocus(undefined);
+            }}
+          >
+            <Archive size={17} />
+            {browsingArchive ? '返回进行中' : '已归档'}
+            {!browsingArchive && <small aria-hidden="true">{archived.length}</small>}
+          </button>
+        )}
         <ReviewTree
           layout={layout}
           projects={projects}
-          tables={tables}
+          tables={visibleTables}
           selected={view === 'project' || view === 'templates' ? undefined : project?.id}
           open={(id, t) => {
             setFocus(undefined);
@@ -483,7 +533,10 @@ export function Reviews({
         <button
           className="templates"
           aria-pressed={view === 'templates'}
-          onClick={() => setMode('templates')}
+          onClick={() => {
+            tab('');
+            setMode('templates');
+          }}
         >
           <Layers />
           复习模板
@@ -501,11 +554,25 @@ export function Reviews({
           {current &&
             project &&
             !view &&
+            !browsingArchive &&
             layout.projects.includes(project) &&
             !layout.blocks.some((b) => b.project === project.id) && (
               <button onClick={() => setMode('edit')}>编辑项目</button>
             )}
           {current && !view && (
+            <>
+              <button onClick={() => archive(false)}>
+                {browsingArchive ? <ArchiveRestore size={16} /> : <Archive size={16} />}
+                {browsingArchive ? '恢复此表' : '归档此表'}
+              </button>
+              {tabs.length > 1 && (
+                <button onClick={() => archive(true)}>
+                  {browsingArchive ? '恢复项目' : '归档项目'}
+                </button>
+              )}
+            </>
+          )}
+          {current && !view && !browsingArchive && (
             <>
               <button className="danger" onClick={() => discard(false)}>
                 <Trash2 size={15} />
@@ -516,7 +583,7 @@ export function Reviews({
               </button>
             </>
           )}
-          {project && view !== 'project' && !editing && (
+          {project && !browsingArchive && view !== 'project' && !editing && (
             <button
               className="rv-add"
               onClick={() => {
@@ -729,43 +796,45 @@ export function Reviews({
         ) : (
           current && (
             <>
-              <section className="rv-day" aria-label="当日安排">
-                <div className="rv-actions">
-                  <input
-                    type="date"
-                    aria-label="查看日期"
-                    value={day}
-                    onChange={(ev) => {
-                      setHighlight(undefined);
-                      setFocus(ev.target.value);
-                    }}
-                  />
-                  <button
-                    onClick={() => {
-                      setHighlight(undefined);
-                      setFocus(undefined);
-                    }}
-                  >
-                    今天
-                  </button>
-                  {ordered.length === 0 && <span>当天没有安排</span>}
-                  {ordered.map(({ t, e, root }) => (
+              {!browsingArchive && (
+                <section className="rv-day" aria-label="当日安排">
+                  <div className="rv-actions">
+                    <input
+                      type="date"
+                      aria-label="查看日期"
+                      value={day}
+                      onChange={(ev) => {
+                        setHighlight(undefined);
+                        setFocus(ev.target.value);
+                      }}
+                    />
                     <button
-                      key={e.id}
-                      title={t.title}
-                      className={'rv-due ' + e.status}
                       onClick={() => {
-                        tab(t.id);
-                        setHighlight(root.id);
+                        setHighlight(undefined);
+                        setFocus(undefined);
                       }}
                     >
-                      <small>{e.source ? '复习' : t.kind === 'linked' ? '新学' : '任务'}</small>
-                      {root.title}
-                      {e.status === 'done' && <Check size={14} />}
+                      今天
                     </button>
-                  ))}
-                </div>
-              </section>
+                    {ordered.length === 0 && <span>当天没有安排</span>}
+                    {ordered.map(({ t, e, root }) => (
+                      <button
+                        key={e.id}
+                        title={t.title}
+                        className={'rv-due ' + e.status}
+                        onClick={() => {
+                          tab(t.id);
+                          setHighlight(root.id);
+                        }}
+                      >
+                        <small>{e.source ? '复习' : t.kind === 'linked' ? '新学' : '任务'}</small>
+                        {root.title}
+                        {e.status === 'done' && <Check size={14} />}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
               <ReviewGrid
                 key={current.id}
                 {...{
@@ -800,6 +869,7 @@ function ReviewGrid({
   childrenById: Map<string, Entry[]>;
 }) {
   const { layout } = book;
+  const archived = !!table.archivedOn;
   const standalone = table.kind === 'standalone';
   const days = [
     ...new Set(
@@ -817,17 +887,17 @@ function ReviewGrid({
   function cell(e: Entry) {
     const title = { done: '已完成', todo: '待办', skip: '搁置' }[e.status];
     return (
-      <td key={e.id} className={e.status + (e.date === day ? ' due' : '')}>
+      <td key={e.id} className={e.status + (!archived && e.date === day ? ' due' : '')}>
         <div className="rv-cell">
           <button
             title={title + ' · 切换完成'}
             aria-label={e.title + ' ' + title}
-            disabled={!e.date || isArchived(layout, e)}
+            disabled={archived || !e.date || isArchived(layout, e)}
             onClick={() => mark(book, [e], e.status === 'done' ? 'clear' : 'done', save)}
           >
             {e.status === 'done' ? <Check /> : e.status === 'skip' ? <Minus /> : <CircleDashed />}
           </button>
-          {e.status === 'todo' && !e.locked && (standalone || e.source) ? (
+          {!archived && e.status === 'todo' && !e.locked && (standalone || e.source) ? (
             <input
               type="date"
               aria-label={e.title + ' 日期'}
@@ -850,15 +920,17 @@ function ReviewGrid({
     <>
       <div className="rv-summary">
         <span>
-          {standalone
-            ? '独立任务 · 年表仅显示已定日的项目名'
-            : '年表联动 · 浅色日期为预计，完成后按实际日期安排'}
+          {archived
+            ? table.archivedOn + ' 已归档 · 已停止提醒'
+            : standalone
+              ? '独立任务 · 年表仅显示已定日的项目名'
+              : '年表联动 · 浅色日期为预计，完成后按实际日期安排'}
         </span>
         <strong>
           已完成 {all.filter((e) => e.status === 'done').length} / {planned}
         </strong>
       </div>
-      {standalone && (
+      {!archived && standalone && (
         <form
           className="rv-actions rv-new"
           onSubmit={(ev) => {
@@ -918,8 +990,14 @@ function ReviewGrid({
                     <div className="rv-cell">
                       <input
                         aria-label="条目名称"
-                        readOnly={isArchived(layout, e)}
-                        title={isArchived(layout, e) ? '年表原任务已归档' : undefined}
+                        readOnly={archived || isArchived(layout, e)}
+                        title={
+                          archived
+                            ? '复习表已归档'
+                            : isArchived(layout, e)
+                              ? '年表原任务已归档'
+                              : undefined
+                        }
                         key={e.title}
                         defaultValue={e.title}
                         onBlur={(ev) => {
@@ -931,7 +1009,7 @@ function ReviewGrid({
                           if (title !== e.title) update({ ...e, title });
                         }}
                       />
-                      {!standalone && (
+                      {!archived && !standalone && (
                         <button
                           title="取消此项复习"
                           onClick={() => {
@@ -942,7 +1020,7 @@ function ReviewGrid({
                           <Trash2 size={15} />
                         </button>
                       )}
-                      {standalone && (
+                      {!archived && standalone && (
                         <button
                           title="删除条目"
                           onClick={() => {
@@ -967,7 +1045,9 @@ function ReviewGrid({
                       cell(child)
                     ) : (
                       <td key={d} className="tentative">
-                        {round && e.date && e.status === 'todo' ? addDays(e.date, d) : '—'}
+                        {!archived && round && e.date && e.status === 'todo'
+                          ? addDays(e.date, d)
+                          : '—'}
                       </td>
                     );
                   })}
@@ -985,6 +1065,7 @@ function ReviewGrid({
         本表备注{draft !== table.note && <small>离开输入框自动保存</small>}
         <textarea
           aria-label="本表备注"
+          readOnly={archived}
           rows={6}
           placeholder="记下需要回看的题号、易错点或其他事项…"
           maxLength={50000}

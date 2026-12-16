@@ -66,6 +66,7 @@ export function BlockForm({
   const primary = layout.columns.find((c) => c.id === range.columns[0]);
   const wheelAllowed = subjectWheel(layout, primary?.subject);
   const items = editing ? book.entries.filter((e) => e.block === editing.id) : [];
+  const ended = layout.tables.some((t) => t.id === editing?.table && t.archivedOn);
   const reviews = items.filter((e) => e.rounds).length;
   const fullName = [primary?.subject, primary?.title, name.trim() || '项目名称']
     .filter(Boolean)
@@ -174,7 +175,13 @@ export function BlockForm({
         <>
           <div className="summary-line">
             {items.length} 项 · 完成 {items.filter((e) => e.status === 'done').length} 项 ·{' '}
-            {reviews ? reviews + ' 项已排复习' : editing.table ? '已设置整框复习' : '未安排复习'}
+            {ended
+              ? '复习已归档'
+              : reviews
+                ? reviews + ' 项已排复习'
+                : editing.table
+                  ? '已设置整框复习'
+                  : '未安排复习'}
           </div>
           <div className="tool-wrap">
             <button onClick={move}>整框调整排期</button>

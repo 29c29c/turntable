@@ -47,6 +47,7 @@ export interface Stats {
     reviewSeconds: number;
     deadlines: { date: string; title: string; projects: string[] }[];
     progress: {
+      archived?: boolean;
       id: string;
       title: string;
       date: string;

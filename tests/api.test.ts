@@ -1515,3 +1515,72 @@ test('a subject vetoes project and task opt-ins, standalone reviews and linked l
   assert.equal(stats.totals.completed, 1);
   assert.equal(stats.planning.progress.length, 4);
 });
+
+test('archiving reviews ends timers and pending rounds but keeps the linked annual task and history', async () => {
+  const date = dayKey(now);
+  const tomorrow = addDays(date, 1);
+  const layout = framedLayout(date, tomorrow);
+  const project = layout.projects[0].id;
+  const rounds = [{ days: 1, label: '回顾' }];
+  const linked = randomUUID(),
+    standalone = randomUUID();
+  layout.tables.push(
+    { id: linked, project, title: '新闻', kind: 'linked', rounds, note: '备注' },
+    { id: standalone, project, title: '作业', kind: 'standalone', note: '' },
+  );
+  layout.blocks[0].table = linked;
+  const first = { ...newEntry('第一篇', date, 'col-0'), status: 'done' };
+  const original = newEntry('第二篇', tomorrow, 'col-0');
+  const homework = { ...newEntry('练习', tomorrow, standalone), table: standalone, project };
+  const get = async () => (await call(user, 'GET', '/planner')).json() as Book;
+  const today = async () => (await call(user, 'GET', '/today')).json().items;
+  async function write(revision: number, put: unknown[] = []) {
+    const r = await call(user, 'PATCH', '/planner', {
+      revision,
+      patch: { layout, put, remove: [] },
+    });
+    assert.equal(r.statusCode, 200, r.body);
+    return r.json();
+  }
+  await write(0, [first, original, homework]);
+  now = nextDayStart(date);
+  const initial = await get();
+  const round = initial.entries.find((e) => e.source === first.id)!;
+  assert.equal(round.date, tomorrow);
+  assert.equal((await today()).length, 3);
+  const start = () => call(user, 'POST', '/today/start', { date: tomorrow, planId: round.id });
+  assert.equal((await start()).statusCode, 200);
+  now = new Date(now.getTime() + 75000);
+  layout.tables[0].archivedOn = tomorrow;
+  assert.equal((await write(1)).timerStopped, true);
+  assert.equal((await start()).statusCode, 409);
+  assert.equal((await today()).length, 2);
+  layout.tables[1].archivedOn = tomorrow;
+  await write(2);
+  assert.equal((await today()).length, 1);
+  assert.equal((await today())[0].planId, original.id);
+  const parent = initial.entries.find((e) => e.id === original.id)!;
+  const extra = { ...newEntry('第三篇', tomorrow, 'col-0'), table: linked, rounds, project };
+  await write(3, [{ ...parent, status: 'done' }, extra]);
+  const ended = await get();
+  assert.equal(ended.entries.find((e) => e.id === extra.id)?.table, undefined);
+  assert.equal(
+    ended.entries.some((e) => e.source === original.id),
+    false,
+  );
+  assert.equal(ended.entries.find((e) => e.id === round.id)?.status, 'todo');
+  now = nextDayStart(tomorrow);
+  assert.deepEqual(await today(), []);
+  const stats = (await call(user, 'GET', '/stats?year=2026')).json();
+  assert.equal(stats.totals.seconds, 75);
+  assert.equal(
+    stats.planning.progress.find((r: { id: string }) => r.id === round.id).archived,
+    true,
+  );
+  delete layout.tables[0].archivedOn;
+  await write(4);
+  const restored = await get();
+  assert.equal(isWork(restored.layout, round), true);
+  assert.equal(isWork(restored.layout, homework), false);
+  assert.equal(restored.layout.tables[0].note, '备注');
+});

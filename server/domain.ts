@@ -7,6 +7,7 @@ import {
   projectOf,
   isWork,
   isArchived,
+  isArchivedReviewTask,
   type Entry,
   type Layout,
 } from './planning.js';
@@ -524,7 +525,7 @@ export class Domain {
         return count;
       };
       const { layout } = await readLayout(tx, userId);
-      const progress: Progress[] = [];
+      const progress: (Progress & { archived?: boolean })[] = [];
       const projectNames = new Map(layout.projects.map((p) => [p.id, projectTitle(layout, p)]));
       let studySeconds = 0,
         reviewSeconds = 0;
@@ -600,6 +601,24 @@ export class Domain {
         for (const row of rowsById.values()) {
           progress.push({ ...row, project: projectNames.get(row.projectKey) ?? row.project });
         }
+      }
+      // Keep settled status and time intact, but retire outstanding reminders
+      // even for snapshots and timed rows created before archiving.
+      const archivedProjects = new Set(
+        layout.tables.filter((t) => t.archivedOn).map((t) => t.project),
+      );
+      const pending = progress.filter(
+        (r) => r.status === 'todo' && archivedProjects.has(r.projectKey),
+      );
+      if (pending.length) {
+        const records = await tx.planEntry.findMany({
+          where: { userId, id: { in: pending.map((r) => r.id) } },
+          select: { id: true, content: true },
+        });
+        const archived = new Set(
+          records.filter((r) => isArchivedReviewTask(layout, r.content as Entry)).map((r) => r.id),
+        );
+        for (const row of pending) if (archived.has(row.id)) row.archived = true;
       }
       const goalDays = filtered.filter((r) => r.hasGoal && r.date <= dayKey(now));
       return {

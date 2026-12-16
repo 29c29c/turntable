@@ -67,7 +67,8 @@ export function validateBlocks(l: Layout) {
   return ranges;
 }
 export function assignBlock(e: Entry, block: ProjectBlock, l: Layout, fresh = false): Entry {
-  const table = fresh && block.table ? l.tables.find((t) => t.id === block.table) : undefined;
+  const table =
+    fresh && block.table ? l.tables.find((t) => t.id === block.table && !t.archivedOn) : undefined;
   return {
     ...e,
     block: block.id,

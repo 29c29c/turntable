@@ -1177,3 +1177,80 @@ test('drafts require a frame and subject wheel settings persist without hiding s
     await db.$disconnect();
   }
 });
+
+test('archive a review table or its whole project, then read notes and restore from the archive', async ({
+  page,
+}, info) => {
+  const db = makeTestDb();
+  const user = await seedUser(db, 'archive_rv_' + Date.now());
+  const layout = emptyLayout();
+  const date = dayKey(new Date());
+  layout.projects.push({
+    id: 'p',
+    subject: '408',
+    taskType: '作业',
+    title: '数据结构',
+    category: '学习',
+    wheel: true,
+    color: '#537fc3',
+  });
+  const entries = ['第一章', '第二章'].map((title, i) => {
+    const id = 'table-' + i;
+    layout.tables.push({ id, title, project: 'p', kind: 'standalone', note: '' });
+    return { ...newEntry('作业' + i, date, id), table: id, project: 'p' };
+  });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const confirm = async (label: string) => {
+    page.once('dialog', (dialog) => dialog.accept());
+    await button(label).click();
+  };
+  try {
+    await db.planner.create({ data: { userId: user.id, layout } });
+    await db.planEntry.createMany({
+      data: entries.map((e) => ({ userId: user.id, id: e.id, date, content: e })),
+    });
+    await page.goto('/');
+    await page.getByLabel('用户名', { exact: true }).fill(user.username);
+    await page.getByLabel('密码', { exact: true }).fill(fixturePassword);
+    await button('进入个人年表').click();
+    await button('周期复习').click();
+    await page.getByLabel('本表备注').fill('复盘第 5 题');
+    await confirm('归档此表');
+    await expect(page.locator('.rv-tabs button')).toHaveText(['第二章']);
+    await expect(page.locator('.rv-day')).not.toContainText('作业0');
+    await button('今日清单').click();
+    await expect(page.locator('.checklist')).not.toContainText('作业0');
+    await expect(page.locator('.checklist')).toContainText('作业1');
+    await button('周期复习').click();
+    await page.locator('.rv-archive').click();
+    await expect(page.getByLabel('本表备注')).toHaveValue('复盘第 5 题');
+    await expect(page.getByLabel('本表备注')).not.toBeEditable();
+    await expect(button('作业0 待办')).toBeDisabled();
+    await expect(page.locator('.rv-day')).toHaveCount(0);
+    await confirm('恢复此表');
+    await expect(page.locator('.rv-tabs button')).toHaveCount(2);
+    await confirm('归档项目');
+    await expect(page.locator('.rv-tabs button')).toHaveCount(0);
+    await button('个人年表').click();
+    await expect(page.locator('.projection-title')).toHaveCount(0);
+    await button('今日清单').click();
+    await expect(page.locator('.checklist')).toContainText('今天还没有安排');
+    await page.reload();
+    await button('周期复习').click();
+    await page.locator('.rv-archive').click();
+    await expect(page.locator('.rv-tabs button')).toHaveCount(2);
+    await expect(page.getByLabel('本表备注')).toHaveValue('复盘第 5 题');
+    await page.screenshot({
+      path: '/private/tmp/tt-archive-' + info.project.name + '.png',
+      scale: 'css',
+    });
+    await confirm('恢复项目');
+    await expect(page.locator('.rv-day .rv-due')).toHaveCount(2);
+    await button('个人年表').click();
+    await expect(page.locator('.now .review-projection')).toHaveText('数据结构');
+  } finally {
+    await page.close();
+    await db.user.delete({ where: { id: user.id } });
+    await db.$disconnect();
+  }
+});

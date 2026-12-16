@@ -37,6 +37,7 @@ import {
   isWork,
   isEditableTask,
   isDraft,
+  reviewArchived,
   subjectWheel,
   setSubjectWheel,
   projectWheelAllowed,
@@ -1123,10 +1124,10 @@ function Grid({
         )}
         {e.table && (
           <button className="link" onClick={() => openReview(e.table!, e.date)}>
-            查看复习表 →
+            {reviewArchived(layout, e) ? '复习已归档 · 查看记录' : '查看复习表'} →
           </button>
         )}
-        {e.rounds && (
+        {e.rounds && !reviewArchived(layout, e) && (
           <details>
             <summary>复习安排 · {e.rounds.map((r) => r.days).join(' / ')} 天</summary>
             {allEntries
