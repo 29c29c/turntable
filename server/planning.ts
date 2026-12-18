@@ -37,6 +37,7 @@ const table = z.object({
   id,
   archivedOn: iso.optional(),
   title: name,
+  firstLabel: name.optional(),
   project: id,
   kind: z.enum(['linked', 'standalone']),
   note: z.string().max(50000),
@@ -106,6 +107,7 @@ export const entrySchema = z.object({
   end: iso.optional(),
   original: iso.or(z.literal('')),
   table: id.optional(),
+  retired: z.literal(true).optional(),
   roundDay: z.number().int().positive().optional(),
   white: z.boolean().optional(),
   delays: z.number().int().nonnegative().optional(),
@@ -188,12 +190,12 @@ export function isWork(layout: Layout, e: Entry) {
 }
 export function isEditableTask(layout: Layout, e: Entry) {
   const col = layout.columns.find((c) => c.id === e.column);
-  return !isArchived(layout, e) && (col ? isTask(col) : !!e.source || !!e.table);
+  return !e.retired && !isArchived(layout, e) && (col ? isTask(col) : !!e.source || !!e.table);
 }
 // Only dated independent work gets a read-only annual projection. The actual
 // entries stay in their tables. A type shares one column across projects/tables.
 export function annualView(layout: Layout, entries: Entry[]) {
-  const dated = new Set(entries.filter((e) => e.date).map((e) => e.column));
+  const dated = new Set(entries.filter((e) => e.date && !e.retired).map((e) => e.column));
   const columns = layout.columns.filter(
     (c) => !c.archivedOn && c.type !== 'review' && (c.type !== 'note' || dated.has(c.id)),
   );
@@ -227,7 +229,7 @@ export function annualView(layout: Layout, entries: Entry[]) {
   const links = new Map<string, Link[]>();
   for (const e of entries) {
     const group = tables.get(e.column);
-    if (!group || !e.date) continue;
+    if (!group || !e.date || e.retired) continue;
     const key = e.date + ':' + group.column.id;
     const list = links.get(key) ?? [];
     // A single project link can represent multiple tasks across several tables.
@@ -313,6 +315,16 @@ export function newEntry(title: string, date: string, column: string): Entry {
     status: 'todo',
     order: Date.now(),
   };
+}
+// Older rows predate roundDay. Use the original date, never a manual reschedule.
+export function roundDayOf(parent: Entry, child: Entry) {
+  if (child.roundDay) return child.roundDay;
+  const base = parent.finished ?? parent.date;
+  const offset = base && child.original ? distance(base, child.original) : undefined;
+  return (
+    parent.rounds?.find((r) => r.days === offset)?.days ??
+    parent.rounds?.find((r) => child.title.startsWith(r.label + ' · '))?.days
+  );
 }
 export function reviews(layout: Layout, e: Entry) {
   const column = e.table ?? layout.columns.find((c) => c.type === 'review')?.id ?? 'col-5';

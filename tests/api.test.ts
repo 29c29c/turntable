@@ -1584,3 +1584,85 @@ test('archiving reviews ends timers and pending rounds but keeps the linked annu
   assert.equal(isWork(restored.layout, homework), false);
   assert.equal(restored.layout.tables[0].note, '备注');
 });
+
+test('editing linked columns keeps identities, marked history and moved dates, including undo', async () => {
+  const { editReviewTable } = await import('../src/planner/reviewColumns.js');
+  const date = dayKey(now);
+  const layout = framedLayout(date);
+  const project = layout.projects[0].id;
+  const rounds = [1, 3, 7].map((days) => ({ days, label: '复习' + days }));
+  layout.tables.push({
+    id: 'review',
+    kind: 'linked',
+    title: '新闻',
+    project,
+    note: '要点',
+    rounds,
+  });
+  layout.blocks[0].table = 'review';
+  const load = async () => (await call(user, 'GET', '/planner')).json() as Book;
+  async function write(revision: number, patch: Patch) {
+    const res = await call(user, 'PATCH', '/planner', { revision, patch });
+    assert.equal(res.statusCode, 200, res.body);
+    return res.json().patch as Patch;
+  }
+  const root = { ...newEntry('周刊', date, 'col-0'), status: 'done' as const };
+  const later = newEntry('晨报', date, 'col-0');
+  await write(0, { layout, put: [root, later], remove: [] });
+  const current = await load();
+  const child = (n: number) => current.entries.find((e) => e.roundDay === n)!;
+  await write(1, {
+    put: [
+      { ...child(3), status: 'done' },
+      { ...child(7), date: addDays(date, 10) },
+    ],
+    remove: [],
+  });
+  const before = await load();
+  const edit = editReviewTable(before, before.layout.tables[0], '日报', '精读', [
+    { from: 1, days: 2, label: '听写' },
+    { from: 7, days: 8, label: '复述' },
+    { days: 14, label: '查漏' },
+  ]);
+  const applied = await write(2, edit);
+  const after = await load();
+  const find = (id: string) => after.entries.find((e) => e.id === id)!;
+  assert.equal(find(child(1).id).title, '听写 · 周刊');
+  assert.equal(find(child(1).id).date, addDays(date, 2));
+  assert.equal(find(child(7).id).date, addDays(date, 10));
+  assert.equal(find(child(7).id).roundDay, 8);
+  assert.equal(find(child(3).id).retired, true);
+  assert.equal(find(child(3).id).status, 'done');
+  assert.equal(isWork(after.layout, find(child(3).id)), false);
+  assert.equal(after.entries.filter((e) => e.roundDay === 14).length, 1);
+  assert.equal(after.layout.tables[0].note, '要点');
+  assert.deepEqual(find(later.id).rounds, after.layout.tables[0].rounds);
+  assert.equal(
+    after.entries.some((e) => e.source === later.id),
+    false,
+  );
+  await write(3, inverse(before, applied));
+  assert.deepEqual(
+    (await load()).entries.sort((a, b) => a.id.localeCompare(b.id)),
+    before.entries.sort((a, b) => a.id.localeCompare(b.id)),
+  );
+  const clear = editReviewTable(before, before.layout.tables[0], '新闻', '首次学习', []);
+  await write(4, clear);
+  const cleared = await load();
+  assert.equal(cleared.entries.filter((e) => e.source && !e.retired).length, 0);
+  assert.equal(cleared.entries.find((e) => e.id === root.id)?.table, 'review');
+  await write(
+    5,
+    editReviewTable(cleared, cleared.layout.tables[0], '新闻', '首次学习', [
+      { days: 3, label: '再读' },
+    ]),
+  );
+  const added = await load();
+  assert.equal(added.entries.filter((e) => e.source && !e.retired).length, 1);
+  assert.equal(added.entries.filter((e) => e.retired).length, 1);
+  const fresh = newEntry('下一篇', date, 'col-0');
+  await write(6, { put: [fresh], remove: [] });
+  assert.deepEqual((await load()).entries.find((e) => e.id === fresh.id)?.rounds, [
+    { days: 3, label: '再读' },
+  ]);
+});

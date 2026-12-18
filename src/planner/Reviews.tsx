@@ -9,6 +9,7 @@ import {
   Layers,
   Minus,
   Play,
+  Pencil,
   Clock3,
   Plus,
   Trash2,
@@ -22,6 +23,7 @@ import {
   columnLabel,
   isArchived,
   reviewTableId,
+  roundDayOf,
   reviewArchived,
   isWork,
   inWheel,
@@ -37,6 +39,8 @@ import { removeReviews, setReviewArchive } from './changes';
 import type { useBook } from './useBook';
 import { reshape } from '../../server/blocks';
 import { ProjectFields, ReviewTree } from './ReviewProjects';
+import { ReviewTableEditor } from './ReviewTableEditor';
+import { firstLabel, reviewColumns } from './reviewColumns';
 import './reviews.css';
 
 type Rounds = NonNullable<Entry['rounds']>;
@@ -142,7 +146,7 @@ export function ReviewPanel({
     (usable.length && usable.every((e) => reviewArchived(layout, e)))
   )
     return <p>该复习表已归档。需要继续时，可在「周期复习」的「已归档」中恢复。</p>;
-  const fresh = usable.filter((e) => !e.rounds);
+  const fresh = usable.filter((e) => !e.rounds && !e.table);
   if (!fresh.length && (!frame || frame.table))
     return <p>选中的任务已有安排，可在「周期复习」中跟进。</p>;
   function apply() {
@@ -375,6 +379,7 @@ export function Reviews({
       roots = new Map<string, Entry[]>(),
       children = new Map<string, Entry[]>();
     for (const e of entries) {
+      if (e.retired) continue;
       if (e.source) {
         if (!children.has(e.source)) children.set(e.source, []);
         children.get(e.source)!.push(e);
@@ -396,7 +401,7 @@ export function Reviews({
   const [pid, select] = useState(tables.find((t) => t.id === targetTable)?.project ?? ''),
     tid = targetTable,
     tab = selectTable,
-    [mode, setMode] = useState<'project' | 'table' | 'templates' | 'edit'>();
+    [mode, setMode] = useState<'project' | 'table' | 'templates' | 'edit' | 'columns'>();
   const frames = layout.blocks.filter(
     (b) =>
       !b.archivedOn &&
@@ -559,6 +564,12 @@ export function Reviews({
             !layout.blocks.some((b) => b.project === project.id) && (
               <button onClick={() => setMode('edit')}>编辑项目</button>
             )}
+          {current && !view && !browsingArchive && (
+            <button onClick={() => setMode('columns')}>
+              <Pencil size={15} />
+              编辑此表
+            </button>
+          )}
           {current && !view && (
             <>
               <button onClick={() => archive(false)}>
@@ -583,7 +594,7 @@ export function Reviews({
               </button>
             </>
           )}
-          {project && !browsingArchive && view !== 'project' && !editing && (
+          {project && !browsingArchive && view !== 'columns' && view !== 'project' && !editing && (
             <button
               className="rv-add"
               onClick={() => {
@@ -613,7 +624,16 @@ export function Reviews({
             ))}
           </div>
         )}
-        {view === 'templates' ? (
+        {view === 'columns' && current && !browsingArchive ? (
+          <ReviewTableEditor
+            key={current.id}
+            book={book}
+            table={current}
+            rows={roots.get(current.id) ?? []}
+            save={save}
+            close={() => setMode(undefined)}
+          />
+        ) : view === 'templates' ? (
           <TemplateEditor {...{ layout, save, notify }} />
         ) : view === 'project' || view === 'table' || editing ? (
           <section key={view + (project?.id ?? '')} className="review-editor">
@@ -871,14 +891,9 @@ function ReviewGrid({
   const { layout } = book;
   const archived = !!table.archivedOn;
   const standalone = table.kind === 'standalone';
-  const days = [
-    ...new Set(
-      rows
-        .flatMap((e) => e.rounds ?? [])
-        .concat(table.rounds ?? [])
-        .map((r) => r.days),
-    ),
-  ].sort((a, b) => a - b);
+  const columns = reviewColumns(table, rows);
+  const rowIds = new Set(rows.map((e) => e.id));
+  const history = book.entries.filter((e) => e.retired && e.source && rowIds.has(e.source));
   const [draft, setDraft] = useState(table.note);
   useEffect(() => setDraft(table.note), [table.note]);
   const [text, setText] = useState(''),
@@ -971,10 +986,10 @@ function ReviewGrid({
           <thead>
             <tr>
               <th>条目</th>
-              <th>{standalone ? '安排日期' : '首次学习'}</th>
-              {days.map((d) => (
+              <th>{firstLabel(table)}</th>
+              {columns.map(({ days: d, label }) => (
                 <th key={d}>
-                  {table.rounds?.find((r) => r.days === d)?.label ?? '回顾'} · +{d} 天
+                  {label} · +{d} 天
                 </th>
               ))}
               <th>进度</th>
@@ -1025,7 +1040,13 @@ function ReviewGrid({
                           title="删除条目"
                           onClick={() => {
                             if (confirm('删除条目及其复习安排？'))
-                              save({ put: [], remove: [e.id, ...children.map((c) => c.id)] });
+                              save({
+                                put: [],
+                                remove: [
+                                  e.id,
+                                  ...book.entries.filter((r) => r.source === e.id).map((c) => c.id),
+                                ],
+                              });
                           }}
                         >
                           <Trash2 />
@@ -1034,13 +1055,9 @@ function ReviewGrid({
                     </div>
                   </td>
                   {cell(e)}
-                  {days.map((d) => {
+                  {columns.map(({ days: d }) => {
                     const round = e.rounds?.find((r) => r.days === d);
-                    const child = children.find(
-                      (r) =>
-                        r.roundDay === d ||
-                        (!r.roundDay && r.original === addDays(e.finished ?? e.date, d)),
-                    );
+                    const child = children.find((r) => roundDayOf(e, r) === d);
                     return child ? (
                       cell(child)
                     ) : (
@@ -1061,6 +1078,16 @@ function ReviewGrid({
         </table>
         {!rows.length && <p>还没有条目，日期可以稍后再填。</p>}
       </div>
+      {history.length > 0 && (
+        <details className="rv-history">
+          <summary>已删除列的记录（{history.length}）</summary>
+          {history.map((e) => (
+            <p key={e.id}>
+              {e.finished ?? e.date}　{e.status === 'done' ? '已完成' : '搁置'}　{e.title}
+            </p>
+          ))}
+        </details>
+      )}
       <label className="rv-notes">
         本表备注{draft !== table.note && <small>离开输入框自动保存</small>}
         <textarea

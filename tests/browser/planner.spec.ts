@@ -1254,3 +1254,120 @@ test('archive a review table or its whole project, then read notes and restore f
     await db.$disconnect();
   }
 });
+
+test('edit review table columns, drop one pending round and keep the other dates and notes', async ({
+  page,
+}, info) => {
+  const db = makeTestDb();
+  const user = await seedUser(db, 'columns_' + Date.now());
+  const layout = emptyLayout();
+  const today = dayKey(new Date());
+  const date = addDays(today, -1);
+  const rounds = [
+    { days: 1, label: '首次复习' },
+    { days: 3, label: '再读' },
+    { days: 7, label: '回顾' },
+  ];
+  layout.projects.push({
+    id: 'p',
+    title: '听力',
+    subject: '日语',
+    taskType: '练习',
+    category: '学习',
+    wheel: true,
+    color: '#537fc3',
+  });
+  layout.tables.push({
+    id: 't',
+    project: 'p',
+    kind: 'standalone',
+    title: '新闻',
+    rounds,
+    note: '保留这条备注',
+  });
+  const root = {
+    ...newEntry('早报', date, 't'),
+    table: 't',
+    project: 'p',
+    rounds,
+    finished: date,
+    status: 'done' as const,
+  };
+  const entries = [root, ...reviews(layout, root)];
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  try {
+    await db.planner.create({ data: { userId: user.id, layout } });
+    await db.planEntry.createMany({
+      data: entries.map((e) => ({
+        userId: user.id,
+        id: e.id,
+        date: e.date,
+        sourceId: e.source,
+        content: e,
+      })),
+    });
+    await page.goto('/');
+    await page.getByLabel('用户名', { exact: true }).fill(user.username);
+    await page.getByLabel('密码', { exact: true }).fill(fixturePassword);
+    await button('进入个人年表').click();
+    await button('周期复习').click();
+    await button('编辑此表').click();
+    await page.getByLabel('表名', { exact: true }).fill('听写安排');
+    await page.getByLabel('首次任务列名').fill('听新闻');
+    await page.getByLabel('第 1 次复习列名').fill('精听');
+    await button('删除第 2 次复习').click();
+    await page.getByLabel('第 2 次复习天数').fill('1');
+    await button('保存修改').click();
+    await expect(page.getByRole('alert')).toContainText('不能重复');
+    await page.getByLabel('第 2 次复习天数').fill('7');
+    await button('添加复习列').click();
+    await page.getByLabel('第 3 次复习列名').fill('跟读');
+    await page.getByLabel('第 3 次复习天数').fill('14');
+    await page.screenshot({
+      path: '/private/tmp/tt-edit-columns-' + info.project.name + '.png',
+      scale: 'css',
+    });
+    page.once('dialog', (d) => d.dismiss());
+    await button('保存修改').click();
+    await expect(page.getByLabel('第 3 次复习列名')).toHaveValue('跟读');
+    page.once('dialog', (d) => d.accept());
+    await button('保存修改').click();
+    const heads = page.locator('.rv-scroll th');
+    await expect(heads).toHaveText([
+      '条目',
+      '听新闻',
+      '精听 · +1 天',
+      '回顾 · +7 天',
+      '跟读 · +14 天',
+      '进度',
+    ]);
+    await expect(page.getByLabel('回顾 · 早报 日期')).toHaveValue(addDays(date, 7));
+    await expect(page.getByLabel('跟读 · 早报 日期')).toHaveValue(addDays(date, 14));
+    await expect(page.getByLabel('本表备注')).toHaveValue('保留这条备注');
+    await button('今日清单').click();
+    await expect(page.locator('.checklist')).toContainText('精听 · 早报');
+    await button('个人年表').click();
+    const projection = (d: number) =>
+      page.locator('[data-date="' + addDays(date, d) + '"].review-projection');
+    await expect(projection(3)).toBeEmpty();
+    await expect(projection(7)).toHaveText('听力');
+    await button('周期复习').click();
+    await page.reload();
+    await expect(button('听写安排')).toBeVisible();
+    await expect(heads).toContainText(['精听', '回顾', '跟读']);
+    await page.getByLabel('新条目').fill('晚报');
+    await button('添加条目').click();
+    await expect(page.locator('.rv-scroll tbody tr')).toHaveCount(2);
+    await button('编辑此表').click();
+    await button('添加复习列').click();
+    await page.getByLabel('第 4 次复习列名').fill('复述');
+    await page.getByLabel('第 4 次复习天数').fill('2');
+    page.once('dialog', (d) => d.accept());
+    await button('保存修改').click();
+    await expect(heads).toContainText(['精听', '复述', '回顾', '跟读']);
+  } finally {
+    await page.close();
+    await db.user.delete({ where: { id: user.id } });
+    await db.$disconnect();
+  }
+});

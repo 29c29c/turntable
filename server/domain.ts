@@ -85,7 +85,7 @@ async function settle(tx: Tx, userId: string, from: string, until: string) {
     // Archiving a finished column before 04:00 must not discard today's marks.
     if (
       isDraft(layout, e) ||
-      (!isWork(layout, e) && !(e.status !== 'todo' && isArchived(layout, e)))
+      (!isWork(layout, e) && !(e.status !== 'todo' && (e.retired || isArchived(layout, e))))
     )
       continue;
     if (!groups.has(e.date)) groups.set(e.date, []);

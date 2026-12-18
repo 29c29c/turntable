@@ -574,3 +574,55 @@
 .reviews .rv-new input:first-child {
   width: auto;
 }
+
+.rv-columns {
+  max-width: 590px;
+}
+.rv-fields,
+.rv-column {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+.rv-columns label,
+.rv-columns label input {
+  margin: 0;
+}
+.rv-columns h3 {
+  margin: 24px 0 0;
+  font-size: 15px;
+}
+.rv-columns p,
+.rv-history {
+  font-size: 14px;
+  line-height: 1.6;
+  margin: 10px 0;
+  color: #556852;
+}
+.rv-column {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.rv-fields label,
+.rv-column > input {
+  min-width: 0;
+}
+.reviews .rv-column label {
+  flex-direction: row;
+  align-items: center;
+  gap: 5px;
+}
+.rv-column label input {
+  width: 5em;
+  padding-inline: 6px;
+}
+.rv-columns .rv-plus {
+  margin-top: 6px;
+  color: var(--green);
+}
+.rv-history summary {
+  cursor: pointer;
+}

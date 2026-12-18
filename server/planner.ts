@@ -22,6 +22,7 @@ import {
   projectOf,
   projectTitle,
   reviews,
+  roundDayOf,
   reviewArchived,
   schedule,
   scheduleSchema,
@@ -141,11 +142,7 @@ async function store(tx: Tx, userId: string, patch: Patch, layout: Layout) {
 }
 // Keep completed or manually rescheduled rounds when a parent is marked again.
 function missingRounds(layout: Layout, parent: Entry, children: Entry[]) {
-  const seen = new Set(
-    children.map(
-      (e) => e.roundDay ?? parent.rounds?.find((r) => e.title.startsWith(r.label + ' · '))?.days,
-    ),
-  );
+  const seen = new Set(children.filter((e) => !e.retired).map((e) => roundDayOf(parent, e)));
   return reviews(layout, parent)
     .filter((r) => !seen.has(r.roundDay))
     .map((r) => entrySchema.parse(r));
@@ -208,6 +205,7 @@ function checkBook({ entries, layout: l }: Book) {
       (t && (e.source || t.kind === 'standalone' ? e.column !== t.id : c?.type !== 'task')) ||
       (!e.date && (t?.kind !== 'standalone' || e.source || e.status !== 'todo')) ||
       (e.source && e.rounds) ||
+      (e.retired && (!e.source || e.status === 'todo')) ||
       (e.project && !valid(e.project)) ||
       (e.source && (!ids.has(e.source) || e.source === e.id)) ||
       (e.end && e.end < e.date)
@@ -349,7 +347,12 @@ export function plannerRoutes(app: FastifyInstance, domain: Domain) {
         const prior = original.get(e.id);
         if (!prior || e.title === prior.title) continue;
         for (const child of bySource.get(e.id) ?? []) {
-          if (!edited.has(child.id) && !isArchived(l, child) && child.title.endsWith(prior.title))
+          if (
+            !child.retired &&
+            !edited.has(child.id) &&
+            !isArchived(l, child) &&
+            child.title.endsWith(prior.title)
+          )
             extras.push(
               entrySchema.parse({
                 ...child,

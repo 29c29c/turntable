@@ -49,6 +49,7 @@ export function useBook(
   }, [revision, book, saving, load, notify]);
   const save = useCallback(
     (change?: Patch | ((book: Book) => Patch | undefined), direction?: 'undo' | 'redo') => {
+      let applied = false;
       const token = version.current;
       count.current++;
       setSaving(true);
@@ -79,6 +80,7 @@ export function useBook(
             if (stack.length > 50) stack.shift();
             current.current = applyPatch(before, result.patch);
             setBook(current.current);
+            applied = true;
             setError('');
             if (result.timerStopped) {
               notify('任务已退出转盘，计时已停止，已计时长保留');
@@ -99,7 +101,7 @@ export function useBook(
             setSaving(false);
           }
         });
-      return queue.current;
+      return queue.current.then(() => applied);
     },
     [notify, refreshToday],
   );

@@ -712,7 +712,7 @@ function Grid({
     if (entry && text === entry.title) return;
     if (text)
       put([entry ? { ...entry, title: text } : newEntry(text, point.date, cols[point.col].id)]);
-    else if (entry?.rounds) remove([entry]);
+    else if (entry?.rounds || entry?.table) remove([entry]);
     else if (entry) commit({ put: [], remove: [entry.id] });
   }
   function status(items: Entry[], status: Entry['status']) {
@@ -1131,7 +1131,7 @@ function Grid({
           <details>
             <summary>复习安排 · {e.rounds.map((r) => r.days).join(' / ')} 天</summary>
             {allEntries
-              .filter((k) => k.source === e.id)
+              .filter((k) => k.source === e.id && !k.retired)
               .map((k) => (
                 <button className="link" key={k.id} onClick={() => openEntry(k)}>
                   {k.date}　{k.status === 'done' ? '✓ ' : ''}
